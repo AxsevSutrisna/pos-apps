@@ -1,0 +1,20 @@
+# Dependencies
+/node_modules
+
+# Build output
+/dist
+/.next
+/out
+
+# Logs
+*.log
+
+# Env
+.env
+.env*.local
+
+# Tauri (increment berikutnya)
+/src-tauri/target
+
+# Editor
+.DS_Store
