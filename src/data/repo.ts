@@ -103,16 +103,25 @@ export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-let _repo: Repo | null = null;
+// Cache PROMISE-nya (bukan hasil), agar pemanggil bersamaan — mis. efek yang
+// dipanggil dua kali oleh React StrictMode saat dev — berbagi SATU inisialisasi.
+// Tanpa ini, dua createSqliteRepo() berjalan paralel dan saling mengunci DB
+// (SQLite single-writer) saat seed → salah satu gagal.
+let _repoPromise: Promise<Repo> | null = null;
 
-export async function getRepo(): Promise<Repo> {
-  if (_repo) return _repo;
-  if (isTauri()) {
-    const mod = await import("./sqlite-repo");
-    _repo = await mod.createSqliteRepo();
-  } else {
-    const mod = await import("./mock-repo");
-    _repo = mod.createMockRepo();
+export function getRepo(): Promise<Repo> {
+  if (!_repoPromise) {
+    _repoPromise = (async () => {
+      if (isTauri()) {
+        const mod = await import("./sqlite-repo");
+        return mod.createSqliteRepo();
+      }
+      const mod = await import("./mock-repo");
+      return mod.createMockRepo();
+    })().catch((e) => {
+      _repoPromise = null; // izinkan percobaan ulang bila init gagal
+      throw e;
+    });
   }
-  return _repo;
+  return _repoPromise;
 }
