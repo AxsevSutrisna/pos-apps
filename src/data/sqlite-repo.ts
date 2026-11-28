@@ -388,8 +388,15 @@ export async function createSqliteRepo(): Promise<Repo> {
          WHERE s.at >= $1 AND s.at <= $2 AND s.status = 'COMPLETED'`,
         [fromISO, toISO],
       );
+      // Hanya ambil HPP produk yang benar-benar terjual pada rentang — hindari
+      // memuat seluruh katalog bila toko punya ribuan produk.
       const costs = await db.select<{ id: string; costPrice: number }[]>(
-        "SELECT id, costPrice FROM Product",
+        `SELECT DISTINCT p.id, p.costPrice
+         FROM Product p
+         JOIN SaleItem si ON si.productId = p.id
+         JOIN Sale s ON s.id = si.saleId
+         WHERE s.at >= $1 AND s.at <= $2 AND s.status = 'COMPLETED'`,
+        [fromISO, toISO],
       );
       const costMap = new Map(costs.map((c) => [c.id, c.costPrice]));
       return buildSalesReport(

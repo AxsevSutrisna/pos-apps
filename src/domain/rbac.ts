@@ -12,8 +12,6 @@ export const PERMISSIONS: Permission[] = [
   { key: "roles.manage", label: "Kelola Peran & Hak Akses", module: "Administrasi" },
 ];
 
-export const ALL_PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
-
 export interface RoleSeed {
   name: string;
   isSuperadmin: boolean;
