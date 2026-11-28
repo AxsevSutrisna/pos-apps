@@ -1,7 +1,7 @@
-import type { StoreInfo } from "./types";
+import type { Role, StoreInfo } from "./types";
 
 // Data awal/demo — satu sumber kebenaran, dipakai mock repo (browser dev)
-// maupun seed SQLite (di shell Tauri) nanti.
+// maupun seed SQLite (aplikasi desktop Tauri).
 
 export interface SeedProduct {
   name: string;
@@ -19,6 +19,20 @@ export const SEED_STORE: StoreInfo = {
   address: "Jl. Merdeka No. 10, Jakarta",
   phone: "0812-3456-7890",
 };
+
+export interface SeedUser {
+  name: string;
+  username: string;
+  role: Role;
+  pin: string; // PIN mentah hanya di seed; repo menyimpannya sebagai hash
+}
+
+// Pengguna demo (PIN: owner=1234, admin=1111, kasir=0000).
+export const DEMO_USERS: SeedUser[] = [
+  { name: "Pemilik Toko", username: "owner", role: "OWNER", pin: "1234" },
+  { name: "Admin Toko", username: "admin", role: "ADMIN", pin: "1111" },
+  { name: "Kasir 1", username: "kasir", role: "CASHIER", pin: "0000" },
+];
 
 export const SEED_CATALOG: Record<string, SeedProduct[]> = {
   Minuman: [

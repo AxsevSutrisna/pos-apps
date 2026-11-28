@@ -1,6 +1,6 @@
-import { isTauri } from "@/db/repo";
-import type { PrinterConfig } from "@/db/types";
-import { encodeEscPos, type ReceiptData } from "./receipt";
+import { isTauri } from "@/data/repo";
+import type { PrinterConfig } from "@/domain/types";
+import { encodeEscPos, type ReceiptData } from "@/domain/receipt";
 
 /**
  * Cetak struk ke printer thermal. Frontend menyusun byte ESC/POS, lalu command

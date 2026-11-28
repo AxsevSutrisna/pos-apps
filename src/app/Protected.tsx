@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { Navigate, useLocation } from "react-router-dom";
-import type { Role } from "@/db/types";
-import { useAuth } from "./AuthContext";
+import type { Role } from "@/domain/types";
+import { useAuth } from "./auth";
 
 /**
  * Guard rute. Tanpa sesi → ke /login. Peran tak diizinkan → kembali ke beranda.

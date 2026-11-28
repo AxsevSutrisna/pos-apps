@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
-import type { Role } from "@/db/types";
-import { useAuth } from "@/auth/AuthContext";
+import type { Role } from "@/domain/types";
+import { useAuth } from "@/app/auth";
 
 type Tile = {
   href: string;

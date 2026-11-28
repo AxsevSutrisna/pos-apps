@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { calcTotals, type CartLine } from "@/lib/cart";
-import { formatRupiah } from "@/lib/format";
-import { formatReceiptText, type ReceiptData } from "@/lib/receipt";
-import { printReceipt } from "@/lib/print";
-import { getRepo, type PaymentInput } from "@/db/repo";
-import { useAsyncData } from "@/lib/useAsyncData";
-import { useAuth } from "@/auth/AuthContext";
+import { calcTotals, type CartLine } from "@/domain/cart";
+import { formatRupiah } from "@/domain/format";
+import { formatReceiptText, type ReceiptData } from "@/domain/receipt";
+import { printReceipt } from "@/services/printing";
+import { getRepo, type PaymentInput } from "@/data/repo";
+import { useAsyncData } from "@/hooks/useAsyncData";
+import { useAuth } from "@/app/auth";
+import { SummaryRow } from "@/components";
 
 type PayMethod = PaymentInput["method"];
 const DENOMS = [2000, 5000, 10000, 20000, 50000, 100000];
@@ -220,11 +221,11 @@ export function KasirPage() {
         {/* KANAN: ringkasan + pembayaran */}
         <aside className="flex w-full flex-col gap-3 border-t border-slate-200 bg-white p-4 md:w-96 md:border-l md:border-t-0 dark:border-slate-800 dark:bg-slate-900">
           <div className="space-y-1 tabular-nums">
-            <Row label="Subtotal" value={formatRupiah(totals.subtotal)} />
+            <SummaryRow label="Subtotal" value={formatRupiah(totals.subtotal)} />
             {totals.discount > 0 && (
-              <Row label="Diskon" value={`-${formatRupiah(totals.discount)}`} />
+              <SummaryRow label="Diskon" value={`-${formatRupiah(totals.discount)}`} />
             )}
-            {totals.tax > 0 && <Row label="Pajak" value={formatRupiah(totals.tax)} />}
+            {totals.tax > 0 && <SummaryRow label="Pajak" value={formatRupiah(totals.tax)} />}
             <div className="flex items-baseline justify-between border-t border-slate-200 pt-2 dark:border-slate-700">
               <span className="text-lg font-semibold">Total</span>
               <span className="text-2xl font-bold text-teal-700 dark:text-teal-400">
@@ -275,7 +276,7 @@ export function KasirPage() {
                   </button>
                 ))}
               </div>
-              <Row label="Kembali" value={formatRupiah(change)} strong />
+              <SummaryRow label="Kembali" value={formatRupiah(change)} strong />
             </>
           )}
 
@@ -305,23 +306,6 @@ export function KasirPage() {
           }}
         />
       )}
-    </div>
-  );
-}
-
-function Row({
-  label,
-  value,
-  strong,
-}: {
-  label: string;
-  value: string;
-  strong?: boolean;
-}) {
-  return (
-    <div className="flex items-baseline justify-between">
-      <span className={strong ? "font-semibold" : "text-slate-500"}>{label}</span>
-      <span className={strong ? "text-lg font-bold" : ""}>{value}</span>
     </div>
   );
 }

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { getRepo } from "@/db/repo";
-import type { Role, User } from "@/db/types";
-import { useAuth } from "@/auth/AuthContext";
-import { useAsyncData } from "@/lib/useAsyncData";
+import { getRepo } from "@/data/repo";
+import type { Role, User } from "@/domain/types";
+import { useAuth } from "@/app/auth";
+import { useAsyncData } from "@/hooks/useAsyncData";
 
 const ROLE_LABEL: Record<Role, string> = {
   OWNER: "Pemilik",

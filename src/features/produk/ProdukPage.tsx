@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { formatRupiah } from "@/lib/format";
-import { useAsyncData } from "@/lib/useAsyncData";
-import { getRepo } from "@/db/repo";
-import type { ProductRow } from "@/db/types";
-
-const LOW_STOCK = 5; // ambang peringatan stok menipis
+import { formatRupiah } from "@/domain/format";
+import { useAsyncData } from "@/hooks/useAsyncData";
+import { getRepo } from "@/data/repo";
+import type { ProductRow } from "@/domain/types";
+import { DialogButtons, Field, Input, Overlay, StockBadge } from "@/components";
 
 export function ProdukPage() {
   const { data, loading, reload } = useAsyncData(() =>
@@ -161,20 +160,6 @@ export function ProdukPage() {
         </p>
       )}
     </main>
-  );
-}
-
-function StockBadge({ qty, unit }: { qty: number; unit: string }) {
-  const tone =
-    qty <= 0
-      ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
-      : qty <= LOW_STOCK
-        ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
-        : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300";
-  return (
-    <span className={`inline-block rounded-md px-2 py-1 text-xs font-semibold tabular-nums ${tone}`}>
-      {qty} {unit}
-    </span>
   );
 }
 
@@ -335,82 +320,3 @@ function AdjustStockDialog({
   );
 }
 
-// ---- Primitif UI kecil ----
-
-function Overlay({
-  children,
-  onClose,
-}: {
-  children: React.ReactNode;
-  onClose: () => void;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/40 p-4 pt-[8vh]"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1 block text-xs font-medium text-slate-500">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function Input({
-  value,
-  onChange,
-  ...rest
-}: {
-  value: string;
-  onChange: (v: string) => void;
-} & Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange">) {
-  return (
-    <input
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 outline-none focus:border-teal-600 dark:border-slate-700 dark:bg-slate-950"
-      {...rest}
-    />
-  );
-}
-
-function DialogButtons({
-  pending,
-  onClose,
-  label,
-}: {
-  pending: boolean;
-  onClose: () => void;
-  label: string;
-}) {
-  return (
-    <div className="flex gap-2 pt-2">
-      <button
-        type="button"
-        onClick={onClose}
-        className="flex-1 rounded-lg border border-slate-300 py-2.5 text-sm font-medium dark:border-slate-700"
-      >
-        Batal
-      </button>
-      <button
-        type="submit"
-        disabled={pending}
-        className="flex-1 rounded-lg bg-teal-700 py-2.5 text-sm font-semibold text-white hover:bg-teal-600 disabled:opacity-50"
-      >
-        {pending ? "Menyimpan…" : label}
-      </button>
-    </div>
-  );
-}

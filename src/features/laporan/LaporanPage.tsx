@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { getRepo } from "@/db/repo";
-import type { PayMethod, SalesReport } from "@/db/types";
-import { formatRupiah } from "@/lib/format";
+import { getRepo } from "@/data/repo";
+import type { PayMethod, SalesReport } from "@/domain/types";
+import { formatRupiah } from "@/domain/format";
 
 const RANGES = [
   { days: 1, label: "Hari ini" },

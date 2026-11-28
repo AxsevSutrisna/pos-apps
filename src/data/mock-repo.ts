@@ -3,8 +3,10 @@
 // stok dilacak lewat ledger StockMovement, nama/harga di-snapshot di SaleItem.
 // Data TIDAK persisten (hilang saat refresh) — hanya untuk mencoba UI.
 
-import { calcTotals, changeFor, lineTotal, type CartLine } from "@/lib/cart";
-import { invoiceNumber } from "@/lib/format";
+import { calcTotals, changeFor, lineTotal, type CartLine } from "@/domain/cart";
+import { invoiceNumber } from "@/domain/format";
+import { buildSalesReport } from "@/domain/report";
+import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
   Barcode,
   Category,
@@ -19,20 +21,19 @@ import type {
   StockMovement,
   StoreInfo,
   User,
-} from "./types";
-
-// User internal mock menyimpan PIN mentah — HANYA untuk dev di browser.
-// Repo SQLite (increment 2) akan menyimpan hash PIN (PBKDF2/argon2), bukan ini.
-interface MockUser extends User {
-  pin: string;
-}
-import { SEED_CATALOG, SEED_STORE } from "./seedData";
+} from "@/domain/types";
 import type {
   CreateSaleInput,
   NewProductInput,
   Repo,
   SaleWithItems,
 } from "./repo";
+
+// User internal mock menyimpan PIN mentah — HANYA untuk dev di browser.
+// Repo SQLite menyimpan hash PIN (PBKDF2), bukan ini.
+interface MockUser extends User {
+  pin: string;
+}
 
 const uid = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -173,11 +174,14 @@ function seed(): Store {
     payments: [],
     store: settings.store,
     printer: settings.printer,
-    users: [
-      { id: uid(), name: "Pemilik Toko", username: "owner", role: "OWNER", isActive: true, pin: "1234" },
-      { id: uid(), name: "Admin Toko", username: "admin", role: "ADMIN", isActive: true, pin: "1111" },
-      { id: uid(), name: "Kasir 1", username: "kasir", role: "CASHIER", isActive: true, pin: "0000" },
-    ],
+    users: DEMO_USERS.map((u) => ({
+      id: uid(),
+      name: u.name,
+      username: u.username,
+      role: u.role,
+      isActive: true,
+      pin: u.pin,
+    })),
   };
 
   for (const [catName, items] of Object.entries(SEED_CATALOG)) {
@@ -252,10 +256,6 @@ export function createMockRepo(): Repo {
       );
     },
 
-    async getStockOnHand(productId) {
-      return stockOf(productId);
-    },
-
     async listProductsWithStock(): Promise<ProductRow[]> {
       return db.products
         .map((p) => {
@@ -275,10 +275,6 @@ export function createMockRepo(): Repo {
           };
         })
         .sort((a, b) => a.name.localeCompare(b.name));
-    },
-
-    async getCategories() {
-      return [...db.categories].sort((a, b) => a.name.localeCompare(b.name));
     },
 
     async createProduct(input: NewProductInput) {
@@ -464,82 +460,7 @@ export function createMockRepo(): Repo {
       const pays = db.payments.filter((p) => ids.has(p.saleId));
       const costOf = (pid: string) =>
         db.products.find((p) => p.id === pid)?.costPrice ?? 0;
-
-      const revenue = inRange.reduce((x, sl) => x + sl.total, 0);
-      const itemsSold = items.reduce((x, i) => x + i.qty, 0);
-      const estProfit = items.reduce(
-        (x, i) => x + (i.price - costOf(i.productId)) * i.qty,
-        0,
-      );
-
-      const methodMap = new Map<PayMethod, { amount: number; count: number }>();
-      for (const p of pays) {
-        const m = methodMap.get(p.method) ?? { amount: 0, count: 0 };
-        m.amount += p.amount;
-        m.count += 1;
-        methodMap.set(p.method, m);
-      }
-      const byMethod = [...methodMap.entries()].map(([method, v]) => ({
-        method,
-        amount: v.amount,
-        count: v.count,
-      }));
-
-      const prodMap = new Map<string, { name: string; qty: number; revenue: number }>();
-      for (const i of items) {
-        const e = prodMap.get(i.productId) ?? { name: i.name, qty: 0, revenue: 0 };
-        e.qty += i.qty;
-        e.revenue += i.lineTotal;
-        prodMap.set(i.productId, e);
-      }
-      const topProducts = [...prodMap.entries()]
-        .map(([productId, v]) => ({
-          productId,
-          name: v.name,
-          qty: v.qty,
-          revenue: v.revenue,
-        }))
-        .sort((a, b) => b.qty - a.qty)
-        .slice(0, 5);
-
-      const keyOf = (dt: Date) =>
-        `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-      const dayAgg = new Map<string, { revenue: number; count: number }>();
-      for (const sl of inRange) {
-        const k = keyOf(new Date(sl.at));
-        const e = dayAgg.get(k) ?? { revenue: 0, count: 0 };
-        e.revenue += sl.total;
-        e.count += 1;
-        dayAgg.set(k, e);
-      }
-      const daily: SalesReport["daily"] = [];
-      const cursor = new Date(from);
-      cursor.setHours(0, 0, 0, 0);
-      const end = new Date(to);
-      while (cursor.getTime() <= end.getTime()) {
-        const k = keyOf(cursor);
-        const e = dayAgg.get(k) ?? { revenue: 0, count: 0 };
-        daily.push({ date: k, revenue: e.revenue, count: e.count });
-        cursor.setDate(cursor.getDate() + 1);
-      }
-
-      const recent = [...inRange]
-        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
-        .slice(0, 8)
-        .map((sl) => ({ number: sl.number, at: sl.at, total: sl.total }));
-
-      return {
-        from: fromISO,
-        to: toISO,
-        salesCount: inRange.length,
-        revenue,
-        itemsSold,
-        estProfit,
-        byMethod,
-        topProducts,
-        daily,
-        recent,
-      };
+      return buildSalesReport(fromISO, toISO, inRange, items, pays, costOf);
     },
 
     async listUsers(): Promise<User[]> {

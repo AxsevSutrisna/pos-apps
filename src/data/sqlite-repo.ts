@@ -7,12 +7,12 @@
 // toko/satu pengguna, operasi berurutan sudah memadai.
 
 import Database from "@tauri-apps/plugin-sql";
-import { calcTotals, changeFor, lineTotal } from "@/lib/cart";
-import { invoiceNumber } from "@/lib/format";
-import { hashPin, verifyPin } from "@/lib/pin";
-import { SEED_CATALOG, SEED_STORE } from "./seedData";
+import { calcTotals, changeFor, lineTotal } from "@/domain/cart";
+import { invoiceNumber } from "@/domain/format";
+import { buildSalesReport } from "@/domain/report";
+import { hashPin, verifyPin } from "@/services/pin";
+import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
-  Category,
   PayMethod,
   PrinterConfig,
   Product,
@@ -21,7 +21,7 @@ import type {
   SalesReport,
   StoreInfo,
   User,
-} from "./types";
+} from "@/domain/types";
 import type { CreateSaleInput, NewProductInput, Repo, SaleWithItems } from "./repo";
 
 const uid = () => crypto.randomUUID();
@@ -60,14 +60,6 @@ export async function createSqliteRepo(): Promise<Repo> {
   const db = await Database.load("sqlite:pos.db"); // migrasi dijalankan otomatis
   await seedIfEmpty(db);
 
-  const stockOf = async (productId: string): Promise<number> => {
-    const rows = await db.select<{ s: number }[]>(
-      "SELECT COALESCE(SUM(qty),0) AS s FROM StockMovement WHERE productId = $1",
-      [productId],
-    );
-    return rows[0]?.s ?? 0;
-  };
-
   return {
     async findProductByCode(raw) {
       const code = raw.trim();
@@ -88,27 +80,24 @@ export async function createSqliteRepo(): Promise<Repo> {
       return other[0] ? toProduct(other[0]) : null;
     },
 
-    async getStockOnHand(productId) {
-      return stockOf(productId);
-    },
-
     async listProductsWithStock(): Promise<ProductRow[]> {
+      // Satu query dengan derived table — hindari subquery berkorelasi per baris (N+1).
       const rows = await db.select<
         (Omit<ProductRow, "isActive"> & { isActive: number })[]
       >(
         `SELECT p.id, p.name, p.sku, p.unit, p.costPrice, p.sellPrice, p.isActive,
                 c.name AS categoryName,
-                (SELECT code FROM Barcode b WHERE b.productId = p.id ORDER BY code LIMIT 1) AS barcode,
-                (SELECT COALESCE(SUM(qty),0) FROM StockMovement m WHERE m.productId = p.id) AS stock
+                bc.code AS barcode,
+                COALESCE(st.stock, 0) AS stock
          FROM Product p
          LEFT JOIN Category c ON c.id = p.categoryId
+         LEFT JOIN (SELECT productId, MIN(code) AS code FROM Barcode GROUP BY productId) bc
+                ON bc.productId = p.id
+         LEFT JOIN (SELECT productId, SUM(qty) AS stock FROM StockMovement GROUP BY productId) st
+                ON st.productId = p.id
          ORDER BY p.name`,
       );
       return rows.map((r) => ({ ...r, isActive: !!r.isActive }));
-    },
-
-    async getCategories(): Promise<Category[]> {
-      return db.select<Category[]>("SELECT id, name FROM Category ORDER BY name");
     },
 
     async createProduct(input: NewProductInput): Promise<string> {
@@ -358,77 +347,14 @@ export async function createSqliteRepo(): Promise<Repo> {
         "SELECT id, costPrice FROM Product",
       );
       const costMap = new Map(costs.map((c) => [c.id, c.costPrice]));
-
-      const revenue = sales.reduce((x, s) => x + s.total, 0);
-      const itemsSold = items.reduce((x, i) => x + i.qty, 0);
-      const estProfit = items.reduce(
-        (x, i) => x + (i.price - (costMap.get(i.productId) ?? 0)) * i.qty,
-        0,
+      return buildSalesReport(
+        fromISO,
+        toISO,
+        sales,
+        items,
+        pays,
+        (pid) => costMap.get(pid) ?? 0,
       );
-
-      const methodMap = new Map<PayMethod, { amount: number; count: number }>();
-      for (const p of pays) {
-        const m = methodMap.get(p.method) ?? { amount: 0, count: 0 };
-        m.amount += p.amount;
-        m.count += 1;
-        methodMap.set(p.method, m);
-      }
-      const byMethod = [...methodMap.entries()].map(([method, v]) => ({
-        method,
-        amount: v.amount,
-        count: v.count,
-      }));
-
-      const prodMap = new Map<string, { name: string; qty: number; revenue: number }>();
-      for (const i of items) {
-        const e = prodMap.get(i.productId) ?? { name: i.name, qty: 0, revenue: 0 };
-        e.qty += i.qty;
-        e.revenue += i.lineTotal;
-        prodMap.set(i.productId, e);
-      }
-      const topProducts = [...prodMap.entries()]
-        .map(([productId, v]) => ({ productId, name: v.name, qty: v.qty, revenue: v.revenue }))
-        .sort((a, b) => b.qty - a.qty)
-        .slice(0, 5);
-
-      const keyOf = (dt: Date) =>
-        `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-      const dayAgg = new Map<string, { revenue: number; count: number }>();
-      for (const s of sales) {
-        const k = keyOf(new Date(s.at));
-        const e = dayAgg.get(k) ?? { revenue: 0, count: 0 };
-        e.revenue += s.total;
-        e.count += 1;
-        dayAgg.set(k, e);
-      }
-      const daily: SalesReport["daily"] = [];
-      const cursor = new Date(fromISO);
-      cursor.setHours(0, 0, 0, 0);
-      const end = new Date(toISO);
-      while (cursor.getTime() <= end.getTime()) {
-        const k = keyOf(cursor);
-        const e = dayAgg.get(k) ?? { revenue: 0, count: 0 };
-        daily.push({ date: k, revenue: e.revenue, count: e.count });
-        cursor.setDate(cursor.getDate() + 1);
-      }
-
-      const recent = [...sales]
-        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
-        .slice(0, 8)
-        .map((s) => ({ number: s.number, at: s.at, total: s.total }));
-
-      return {
-        from: fromISO,
-        to: toISO,
-        salesCount: sales.length,
-        revenue,
-        itemsSold,
-        estProfit,
-        byMethod,
-        topProducts,
-        daily,
-        recent,
-      };
     },
 
     async listUsers(): Promise<User[]> {
@@ -512,12 +438,7 @@ async function seedIfEmpty(db: Database): Promise<void> {
 
   const users = await db.select<{ c: number }[]>("SELECT COUNT(*) AS c FROM User");
   if ((users[0]?.c ?? 0) === 0) {
-    const demo: { name: string; username: string; role: Role; pin: string }[] = [
-      { name: "Pemilik Toko", username: "owner", role: "OWNER", pin: "1234" },
-      { name: "Admin Toko", username: "admin", role: "ADMIN", pin: "1111" },
-      { name: "Kasir 1", username: "kasir", role: "CASHIER", pin: "0000" },
-    ];
-    for (const u of demo) {
+    for (const u of DEMO_USERS) {
       const hash = await hashPin(u.pin);
       await db.execute(
         "INSERT INTO User (id, name, username, pinHash, role, isActive, createdAt) VALUES ($1, $2, $3, $4, $5, 1, $6)",

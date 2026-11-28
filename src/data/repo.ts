@@ -1,11 +1,9 @@
-// Antarmuka repository (satu pintu akses data). Implementasinya dipilih saat runtime:
-//   - di dalam Tauri  → SQLite (./sqlite) [increment berikutnya]
-//   - di browser dev  → mock in-memory (./mock)
-// UI selalu memanggil getRepo(), tak peduli implementasinya.
+// Antarmuka repository (port): satu pintu akses data. Implementasi dipilih runtime
+// lewat getRepo() — SQLite (sqlite-repo) di aplikasi Tauri, mock in-memory di browser.
+// UI & fitur bergantung pada antarmuka ini, bukan implementasinya.
 
-import type { CartLine } from "@/lib/cart";
+import type { CartLine } from "@/domain/cart";
 import type {
-  Category,
   PayMethod,
   PrinterConfig,
   Product,
@@ -14,7 +12,7 @@ import type {
   SalesReport,
   StoreInfo,
   User,
-} from "./types";
+} from "@/domain/types";
 
 export interface NewProductInput {
   name: string;
@@ -52,9 +50,7 @@ export interface SaleWithItems extends Sale {
 
 export interface Repo {
   findProductByCode(code: string): Promise<Product | null>;
-  getStockOnHand(productId: string): Promise<number>;
   listProductsWithStock(): Promise<ProductRow[]>;
-  getCategories(): Promise<Category[]>;
   createProduct(input: NewProductInput): Promise<string>;
   adjustStock(productId: string, delta: number, note?: string): Promise<void>;
   createSale(input: CreateSaleInput): Promise<SaleWithItems>;
@@ -76,10 +72,10 @@ let _repo: Repo | null = null;
 export async function getRepo(): Promise<Repo> {
   if (_repo) return _repo;
   if (isTauri()) {
-    const mod = await import("./sqlite");
+    const mod = await import("./sqlite-repo");
     _repo = await mod.createSqliteRepo();
   } else {
-    const mod = await import("./mock");
+    const mod = await import("./mock-repo");
     _repo = mod.createMockRepo();
   }
   return _repo;

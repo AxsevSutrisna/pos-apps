@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { getRepo } from "@/db/repo";
-import { printReceipt } from "@/lib/print";
-import type { PrinterConfig, StoreInfo } from "@/db/types";
-import { useAsyncData } from "@/lib/useAsyncData";
+import { getRepo } from "@/data/repo";
+import { printReceipt } from "@/services/printing";
+import type { PrinterConfig, StoreInfo } from "@/domain/types";
+import { useAsyncData } from "@/hooks/useAsyncData";
+import { Field, Input } from "@/components";
 
 export function PengaturanPage() {
   const { data, loading } = useAsyncData(async () => {
@@ -240,29 +241,3 @@ function Card({
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1 block text-xs font-medium text-slate-500">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function Input({
-  value,
-  onChange,
-  ...rest
-}: {
-  value: string;
-  onChange: (v: string) => void;
-} & Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange">) {
-  return (
-    <input
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 outline-none focus:border-teal-600 dark:border-slate-700 dark:bg-slate-950"
-      {...rest}
-    />
-  );
-}

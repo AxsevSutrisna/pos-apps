@@ -5,8 +5,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { getRepo } from "@/db/repo";
-import type { User } from "@/db/types";
+import { getRepo } from "@/data/repo";
+import type { User } from "@/domain/types";
 
 const SESSION_KEY = "pos.session.v1";
 
