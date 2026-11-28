@@ -1,26 +1,25 @@
 import type { ReactElement } from "react";
 import { Navigate, useLocation } from "react-router-dom";
-import type { Role } from "@/domain/types";
 import { useAuth } from "./auth";
 
 /**
- * Guard rute. Tanpa sesi → ke /login. Peran tak diizinkan → kembali ke beranda.
- * `roles` kosong = semua pengguna terautentikasi boleh.
+ * Guard rute. Tanpa sesi → ke /login. Tanpa permission → kembali ke beranda.
+ * `permission` kosong = semua pengguna terautentikasi boleh.
  */
 export function Protected({
-  roles,
+  permission,
   children,
 }: {
-  roles?: Role[];
+  permission?: string;
   children: ReactElement;
 }) {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const loc = useLocation();
 
   if (!user) {
     return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
   }
-  if (roles && !roles.includes(user.role)) {
+  if (permission && !can(permission)) {
     return <Navigate to="/" replace />;
   }
   return children;

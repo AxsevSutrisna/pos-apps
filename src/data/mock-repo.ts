@@ -6,15 +6,18 @@
 import { calcTotals, changeFor, lineTotal, type CartLine } from "@/domain/cart";
 import { invoiceNumber } from "@/domain/format";
 import { buildSalesReport } from "@/domain/report";
+import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
   Barcode,
   Category,
   PayMethod,
   Payment,
+  Permission,
   PrinterConfig,
   Product,
   ProductRow,
+  Role,
   Sale,
   SaleItem,
   SalesReport,
@@ -25,13 +28,24 @@ import type {
 import type {
   CreateSaleInput,
   NewProductInput,
+  NewUserInput,
   Repo,
+  RoleWithPermissions,
   SaleWithItems,
+  SaveRoleInput,
+  UpdateUserInput,
 } from "./repo";
 
-// User internal mock menyimpan PIN mentah — HANYA untuk dev di browser.
-// Repo SQLite menyimpan hash PIN (PBKDF2), bukan ini.
-interface MockUser extends User {
+// Data internal mock (PIN mentah — HANYA dev browser; SQLite pakai hash PBKDF2).
+interface MockRole extends Role {
+  permissions: string[];
+}
+interface MockUser {
+  id: string;
+  name: string;
+  username: string;
+  isActive: boolean;
+  roleId: string;
   pin: string;
 }
 
@@ -50,6 +64,7 @@ interface Store {
   payments: Payment[];
   store: StoreInfo;
   printer: PrinterConfig | null;
+  roles: MockRole[];
   users: MockUser[];
 }
 
@@ -174,15 +189,35 @@ function seed(): Store {
     payments: [],
     store: settings.store,
     printer: settings.printer,
-    users: DEMO_USERS.map((u) => ({
+    roles: [],
+    users: [],
+  };
+
+  // Peran bawaan + permission default
+  const roleByName = new Map<string, MockRole>();
+  for (const r of DEFAULT_ROLES) {
+    const role: MockRole = {
+      id: uid(),
+      name: r.name,
+      isSuperadmin: r.isSuperadmin,
+      isSystem: r.isSystem,
+      permissions: [...r.permissions],
+    };
+    s.roles.push(role);
+    roleByName.set(r.name, role);
+  }
+  // Pengguna demo (dipetakan ke peran lewat roleName)
+  for (const u of DEMO_USERS) {
+    const role = roleByName.get(u.roleName) ?? s.roles[s.roles.length - 1];
+    s.users.push({
       id: uid(),
       name: u.name,
       username: u.username,
-      role: u.role,
       isActive: true,
+      roleId: role.id,
       pin: u.pin,
-    })),
-  };
+    });
+  }
 
   for (const [catName, items] of Object.entries(SEED_CATALOG)) {
     const category: Category = { id: uid(), name: catName };
@@ -236,6 +271,21 @@ export function createMockRepo(): Repo {
     db.movements
       .filter((m) => m.productId === productId)
       .reduce((sum, m) => sum + m.qty, 0);
+
+  const roleOf = (roleId: string) => db.roles.find((r) => r.id === roleId);
+  const toPublicUser = (u: MockUser): User => {
+    const role = roleOf(u.roleId);
+    return {
+      id: u.id,
+      name: u.name,
+      username: u.username,
+      isActive: u.isActive,
+      roleId: u.roleId,
+      roleName: role?.name ?? "—",
+      isSuperadmin: role?.isSuperadmin ?? false,
+      permissions: role?.isSuperadmin ? [] : [...(role?.permissions ?? [])],
+    };
+  };
 
   return {
     async findProductByCode(raw) {
@@ -464,9 +514,7 @@ export function createMockRepo(): Repo {
     },
 
     async listUsers(): Promise<User[]> {
-      return db.users
-        .filter((u) => u.isActive)
-        .map(({ pin: _pin, ...pub }) => pub);
+      return db.users.map(toPublicUser);
     },
 
     async login(username: string, pin: string): Promise<User | null> {
@@ -476,9 +524,97 @@ export function createMockRepo(): Repo {
           x.username.toLowerCase() === username.trim().toLowerCase() &&
           x.pin === pin,
       );
-      if (!u) return null;
-      const { pin: _pin, ...pub } = u;
-      return pub;
+      return u ? toPublicUser(u) : null;
+    },
+
+    async listPermissions(): Promise<Permission[]> {
+      return PERMISSIONS;
+    },
+
+    async listRoles(): Promise<RoleWithPermissions[]> {
+      return db.roles.map((r) => ({
+        id: r.id,
+        name: r.name,
+        isSuperadmin: r.isSuperadmin,
+        isSystem: r.isSystem,
+        permissions: [...r.permissions],
+      }));
+    },
+
+    async createRole(input: SaveRoleInput): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama peran wajib diisi");
+      if (db.roles.some((r) => r.name.toLowerCase() === name.toLowerCase()))
+        throw new Error(`Peran "${name}" sudah ada`);
+      const role: MockRole = {
+        id: uid(),
+        name,
+        isSuperadmin: false,
+        isSystem: false,
+        permissions: [...input.permissions],
+      };
+      db.roles.push(role);
+      return role.id;
+    },
+
+    async updateRole(id: string, input: SaveRoleInput): Promise<void> {
+      const role = db.roles.find((r) => r.id === id);
+      if (!role) throw new Error("Peran tidak ditemukan");
+      if (role.isSuperadmin)
+        throw new Error("Peran Superadmin tidak dapat diubah");
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama peran wajib diisi");
+      if (
+        db.roles.some(
+          (r) => r.id !== id && r.name.toLowerCase() === name.toLowerCase(),
+        )
+      )
+        throw new Error(`Peran "${name}" sudah ada`);
+      if (!role.isSystem) role.name = name; // peran bawaan tak boleh ganti nama
+      role.permissions = [...input.permissions];
+    },
+
+    async deleteRole(id: string): Promise<void> {
+      const role = db.roles.find((r) => r.id === id);
+      if (!role) throw new Error("Peran tidak ditemukan");
+      if (role.isSystem) throw new Error("Peran bawaan tidak dapat dihapus");
+      if (db.users.some((u) => u.roleId === id))
+        throw new Error("Masih ada pengguna dengan peran ini");
+      db.roles = db.roles.filter((r) => r.id !== id);
+    },
+
+    async createUser(input: NewUserInput): Promise<string> {
+      const name = input.name.trim();
+      const username = input.username.trim().toLowerCase();
+      if (!name || !username) throw new Error("Nama & username wajib diisi");
+      if (!input.pin.trim()) throw new Error("PIN wajib diisi");
+      if (db.users.some((u) => u.username.toLowerCase() === username))
+        throw new Error(`Username "${username}" sudah dipakai`);
+      if (!db.roles.some((r) => r.id === input.roleId))
+        throw new Error("Peran tidak valid");
+      const u: MockUser = {
+        id: uid(),
+        name,
+        username,
+        isActive: true,
+        roleId: input.roleId,
+        pin: input.pin.trim(),
+      };
+      db.users.push(u);
+      return u.id;
+    },
+
+    async updateUser(input: UpdateUserInput): Promise<void> {
+      const u = db.users.find((x) => x.id === input.id);
+      if (!u) throw new Error("Pengguna tidak ditemukan");
+      if (input.name !== undefined) u.name = input.name.trim() || u.name;
+      if (input.roleId !== undefined) {
+        if (!db.roles.some((r) => r.id === input.roleId))
+          throw new Error("Peran tidak valid");
+        u.roleId = input.roleId;
+      }
+      if (input.isActive !== undefined) u.isActive = input.isActive;
+      if (input.pin !== undefined && input.pin.trim()) u.pin = input.pin.trim();
     },
   };
 }

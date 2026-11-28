@@ -4,9 +4,12 @@ import { formatRupiah } from "@/domain/format";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { getRepo } from "@/data/repo";
 import type { ProductRow } from "@/domain/types";
+import { useAuth } from "@/app/auth";
 import { DialogButtons, Field, Input, Overlay, StockBadge } from "@/components";
 
 export function ProdukPage() {
+  const { can } = useAuth();
+  const canManage = can("produk.manage");
   const { data, loading, reload } = useAsyncData(() =>
     getRepo().then((r) => r.listProductsWithStock()),
   );
@@ -43,15 +46,17 @@ export function ProdukPage() {
           </Link>
           <h1 className="text-lg font-bold">Produk &amp; Stok</h1>
           <span className="ml-1 text-sm text-slate-400">{products.length} item</span>
-          <button
-            onClick={() => {
-              setShowForm(true);
-              setError(null);
-            }}
-            className="ml-auto rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-600"
-          >
-            + Tambah Produk
-          </button>
+          {canManage && (
+            <button
+              onClick={() => {
+                setShowForm(true);
+                setError(null);
+              }}
+              className="ml-auto rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-600"
+            >
+              + Tambah Produk
+            </button>
+          )}
         </div>
       </header>
 
@@ -113,15 +118,19 @@ export function ProdukPage() {
                       <StockBadge qty={p.stock} unit={p.unit} />
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => {
-                          setAdjustFor(p);
-                          setError(null);
-                        }}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:border-teal-600 hover:text-teal-700 dark:border-slate-700 dark:hover:text-teal-400"
-                      >
-                        Sesuaikan
-                      </button>
+                      {canManage ? (
+                        <button
+                          onClick={() => {
+                            setAdjustFor(p);
+                            setError(null);
+                          }}
+                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:border-teal-600 hover:text-teal-700 dark:border-slate-700 dark:hover:text-teal-400"
+                        >
+                          Sesuaikan
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-300">—</span>
+                      )}
                     </td>
                   </tr>
                 ))

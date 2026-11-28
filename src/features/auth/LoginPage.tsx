@@ -1,15 +1,9 @@
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { getRepo } from "@/data/repo";
-import type { Role, User } from "@/domain/types";
+import type { User } from "@/domain/types";
 import { useAuth } from "@/app/auth";
 import { useAsyncData } from "@/hooks/useAsyncData";
-
-const ROLE_LABEL: Record<Role, string> = {
-  OWNER: "Pemilik",
-  ADMIN: "Admin",
-  CASHIER: "Kasir",
-};
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -17,9 +11,10 @@ export function LoginPage() {
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/";
 
-  const { data: users = [] } = useAsyncData(() =>
+  const { data: allUsers = [] } = useAsyncData(() =>
     getRepo().then((r) => r.listUsers()),
   );
+  const users = allUsers.filter((u) => u.isActive);
 
   const [selected, setSelected] = useState<User | null>(null);
   const [pin, setPin] = useState("");
@@ -72,7 +67,7 @@ export function LoginPage() {
                 >
                   <span className="font-medium">{u.name}</span>
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500 dark:bg-slate-800">
-                    {ROLE_LABEL[u.role]}
+                    {u.roleName}
                   </span>
                 </button>
               ))}
@@ -135,7 +130,7 @@ export function LoginPage() {
         )}
 
         <p className="mt-5 text-center text-xs text-slate-400">
-          Demo — owner: 1234 · admin: 1111 · kasir: 0000
+          Demo — superadmin: 4321 · owner: 1234 · admin: 1111 · kasir: 0000
         </p>
       </div>
     </main>

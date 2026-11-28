@@ -1,4 +1,4 @@
-import type { Role, StoreInfo } from "./types";
+import type { StoreInfo } from "./types";
 
 // Data awal/demo — satu sumber kebenaran, dipakai mock repo (browser dev)
 // maupun seed SQLite (aplikasi desktop Tauri).
@@ -23,15 +23,16 @@ export const SEED_STORE: StoreInfo = {
 export interface SeedUser {
   name: string;
   username: string;
-  role: Role;
+  roleName: string; // merujuk ke salah satu DEFAULT_ROLES (lihat domain/rbac.ts)
   pin: string; // PIN mentah hanya di seed; repo menyimpannya sebagai hash
 }
 
-// Pengguna demo (PIN: owner=1234, admin=1111, kasir=0000).
+// Pengguna demo (ganti PIN di produksi!).
 export const DEMO_USERS: SeedUser[] = [
-  { name: "Pemilik Toko", username: "owner", role: "OWNER", pin: "1234" },
-  { name: "Admin Toko", username: "admin", role: "ADMIN", pin: "1111" },
-  { name: "Kasir 1", username: "kasir", role: "CASHIER", pin: "0000" },
+  { name: "Super Admin", username: "superadmin", roleName: "Superadmin", pin: "4321" },
+  { name: "Pemilik Toko", username: "owner", roleName: "Owner", pin: "1234" },
+  { name: "Admin Toko", username: "admin", roleName: "Admin", pin: "1111" },
+  { name: "Kasir 1", username: "kasir", roleName: "Kasir", pin: "0000" },
 ];
 
 export const SEED_CATALOG: Record<string, SeedProduct[]> = {

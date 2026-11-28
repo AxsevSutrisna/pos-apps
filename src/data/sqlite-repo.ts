@@ -11,18 +11,28 @@ import { calcTotals, changeFor, lineTotal } from "@/domain/cart";
 import { invoiceNumber } from "@/domain/format";
 import { buildSalesReport } from "@/domain/report";
 import { hashPin, verifyPin } from "@/services/pin";
+import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
   PayMethod,
+  Permission,
   PrinterConfig,
   Product,
   ProductRow,
-  Role,
   SalesReport,
   StoreInfo,
   User,
 } from "@/domain/types";
-import type { CreateSaleInput, NewProductInput, Repo, SaleWithItems } from "./repo";
+import type {
+  CreateSaleInput,
+  NewProductInput,
+  NewUserInput,
+  Repo,
+  RoleWithPermissions,
+  SaleWithItems,
+  SaveRoleInput,
+  UpdateUserInput,
+} from "./repo";
 
 const uid = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
@@ -58,7 +68,42 @@ function toProduct(r: ProductDbRow): Product {
 
 export async function createSqliteRepo(): Promise<Repo> {
   const db = await Database.load("sqlite:pos.db"); // migrasi dijalankan otomatis
+  await seedRbac(db);
   await seedIfEmpty(db);
+
+  // Peta roleId → daftar permission (sekali ambil, hindari N+1).
+  const permissionsByRole = async (): Promise<Map<string, string[]>> => {
+    const rows = await db.select<{ roleId: string; permissionKey: string }[]>(
+      "SELECT roleId, permissionKey FROM RolePermission",
+    );
+    const map = new Map<string, string[]>();
+    for (const r of rows) {
+      const list = map.get(r.roleId) ?? [];
+      list.push(r.permissionKey);
+      map.set(r.roleId, list);
+    }
+    return map;
+  };
+
+  type UserRow = {
+    id: string;
+    name: string;
+    username: string;
+    isActive: number;
+    roleId: string | null;
+    roleName: string | null;
+    isSuperadmin: number | null;
+  };
+  const toUser = (u: UserRow, permMap: Map<string, string[]>): User => ({
+    id: u.id,
+    name: u.name,
+    username: u.username,
+    isActive: !!u.isActive,
+    roleId: u.roleId ?? "",
+    roleName: u.roleName ?? "—",
+    isSuperadmin: !!u.isSuperadmin,
+    permissions: u.isSuperadmin ? [] : u.roleId ? (permMap.get(u.roleId) ?? []) : [],
+  });
 
   return {
     async findProductByCode(raw) {
@@ -358,36 +403,173 @@ export async function createSqliteRepo(): Promise<Repo> {
     },
 
     async listUsers(): Promise<User[]> {
-      const rows = await db.select<
-        { id: string; name: string; username: string; role: Role; isActive: number }[]
-      >("SELECT id, name, username, role, isActive FROM User WHERE isActive = 1 ORDER BY name");
-      return rows.map((r) => ({ ...r, isActive: !!r.isActive }));
+      const rows = await db.select<UserRow[]>(
+        `SELECT u.id, u.name, u.username, u.isActive, u.roleId,
+                r.name AS roleName, r.isSuperadmin AS isSuperadmin
+         FROM User u LEFT JOIN Role r ON r.id = u.roleId
+         ORDER BY u.name`,
+      );
+      const permMap = await permissionsByRole();
+      return rows.map((u) => toUser(u, permMap));
     },
 
     async login(username: string, pin: string): Promise<User | null> {
-      const rows = await db.select<
-        {
-          id: string;
-          name: string;
-          username: string;
-          role: Role;
-          isActive: number;
-          pinHash: string;
-        }[]
-      >(
-        "SELECT id, name, username, role, isActive, pinHash FROM User WHERE lower(username) = lower($1) AND isActive = 1 LIMIT 1",
+      const rows = await db.select<(UserRow & { pinHash: string })[]>(
+        `SELECT u.id, u.name, u.username, u.isActive, u.pinHash, u.roleId,
+                r.name AS roleName, r.isSuperadmin AS isSuperadmin
+         FROM User u LEFT JOIN Role r ON r.id = u.roleId
+         WHERE lower(u.username) = lower($1) AND u.isActive = 1 LIMIT 1`,
         [username.trim()],
       );
       const u = rows[0];
       if (!u) return null;
       if (!(await verifyPin(pin, u.pinHash))) return null;
-      return {
-        id: u.id,
-        name: u.name,
-        username: u.username,
-        role: u.role,
-        isActive: !!u.isActive,
-      };
+      const permMap = await permissionsByRole();
+      return toUser(u, permMap);
+    },
+
+    async listPermissions(): Promise<Permission[]> {
+      return PERMISSIONS;
+    },
+
+    async listRoles(): Promise<RoleWithPermissions[]> {
+      const roles = await db.select<
+        { id: string; name: string; isSuperadmin: number; isSystem: number }[]
+      >("SELECT id, name, isSuperadmin, isSystem FROM Role ORDER BY isSystem DESC, name");
+      const permMap = await permissionsByRole();
+      return roles.map((r) => ({
+        id: r.id,
+        name: r.name,
+        isSuperadmin: !!r.isSuperadmin,
+        isSystem: !!r.isSystem,
+        permissions: permMap.get(r.id) ?? [],
+      }));
+    },
+
+    async createRole(input: SaveRoleInput): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama peran wajib diisi");
+      const dup = await db.select<{ id: string }[]>(
+        "SELECT id FROM Role WHERE lower(name) = lower($1)",
+        [name],
+      );
+      if (dup[0]) throw new Error(`Peran "${name}" sudah ada`);
+      const id = uid();
+      await db.execute(
+        "INSERT INTO Role (id, name, isSuperadmin, isSystem, createdAt) VALUES ($1, $2, 0, 0, $3)",
+        [id, name, nowIso()],
+      );
+      for (const key of input.permissions) {
+        await db.execute(
+          "INSERT OR IGNORE INTO RolePermission (roleId, permissionKey) VALUES ($1, $2)",
+          [id, key],
+        );
+      }
+      return id;
+    },
+
+    async updateRole(id: string, input: SaveRoleInput): Promise<void> {
+      const rows = await db.select<{ isSuperadmin: number; isSystem: number }[]>(
+        "SELECT isSuperadmin, isSystem FROM Role WHERE id = $1",
+        [id],
+      );
+      const role = rows[0];
+      if (!role) throw new Error("Peran tidak ditemukan");
+      if (role.isSuperadmin) throw new Error("Peran Superadmin tidak dapat diubah");
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama peran wajib diisi");
+      const dup = await db.select<{ id: string }[]>(
+        "SELECT id FROM Role WHERE lower(name) = lower($1) AND id != $2",
+        [name, id],
+      );
+      if (dup[0]) throw new Error(`Peran "${name}" sudah ada`);
+      if (!role.isSystem) {
+        await db.execute("UPDATE Role SET name = $1 WHERE id = $2", [name, id]);
+      }
+      await db.execute("DELETE FROM RolePermission WHERE roleId = $1", [id]);
+      for (const key of input.permissions) {
+        await db.execute(
+          "INSERT OR IGNORE INTO RolePermission (roleId, permissionKey) VALUES ($1, $2)",
+          [id, key],
+        );
+      }
+    },
+
+    async deleteRole(id: string): Promise<void> {
+      const rows = await db.select<{ isSystem: number }[]>(
+        "SELECT isSystem FROM Role WHERE id = $1",
+        [id],
+      );
+      const role = rows[0];
+      if (!role) throw new Error("Peran tidak ditemukan");
+      if (role.isSystem) throw new Error("Peran bawaan tidak dapat dihapus");
+      const inUse = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM User WHERE roleId = $1",
+        [id],
+      );
+      if ((inUse[0]?.c ?? 0) > 0)
+        throw new Error("Masih ada pengguna dengan peran ini");
+      await db.execute("DELETE FROM Role WHERE id = $1", [id]);
+    },
+
+    async createUser(input: NewUserInput): Promise<string> {
+      const name = input.name.trim();
+      const username = input.username.trim().toLowerCase();
+      if (!name || !username) throw new Error("Nama & username wajib diisi");
+      if (!input.pin.trim()) throw new Error("PIN wajib diisi");
+      const dup = await db.select<{ id: string }[]>(
+        "SELECT id FROM User WHERE lower(username) = lower($1)",
+        [username],
+      );
+      if (dup[0]) throw new Error(`Username "${username}" sudah dipakai`);
+      const roleExists = await db.select<{ id: string }[]>(
+        "SELECT id FROM Role WHERE id = $1",
+        [input.roleId],
+      );
+      if (!roleExists[0]) throw new Error("Peran tidak valid");
+      const id = uid();
+      const hash = await hashPin(input.pin.trim());
+      await db.execute(
+        "INSERT INTO User (id, name, username, pinHash, role, roleId, isActive, createdAt) VALUES ($1, $2, $3, $4, 'CASHIER', $5, 1, $6)",
+        [id, name, username, hash, input.roleId, nowIso()],
+      );
+      return id;
+    },
+
+    async updateUser(input: UpdateUserInput): Promise<void> {
+      const rows = await db.select<{ id: string }[]>(
+        "SELECT id FROM User WHERE id = $1",
+        [input.id],
+      );
+      if (!rows[0]) throw new Error("Pengguna tidak ditemukan");
+      if (input.name !== undefined && input.name.trim())
+        await db.execute("UPDATE User SET name = $1 WHERE id = $2", [
+          input.name.trim(),
+          input.id,
+        ]);
+      if (input.roleId !== undefined) {
+        const roleExists = await db.select<{ id: string }[]>(
+          "SELECT id FROM Role WHERE id = $1",
+          [input.roleId],
+        );
+        if (!roleExists[0]) throw new Error("Peran tidak valid");
+        await db.execute("UPDATE User SET roleId = $1 WHERE id = $2", [
+          input.roleId,
+          input.id,
+        ]);
+      }
+      if (input.isActive !== undefined)
+        await db.execute("UPDATE User SET isActive = $1 WHERE id = $2", [
+          input.isActive ? 1 : 0,
+          input.id,
+        ]);
+      if (input.pin !== undefined && input.pin.trim()) {
+        const hash = await hashPin(input.pin.trim());
+        await db.execute("UPDATE User SET pinHash = $1 WHERE id = $2", [
+          hash,
+          input.id,
+        ]);
+      }
     },
   };
 }
@@ -436,14 +618,97 @@ async function seedIfEmpty(db: Database): Promise<void> {
     ]);
   }
 
-  const users = await db.select<{ c: number }[]>("SELECT COUNT(*) AS c FROM User");
-  if ((users[0]?.c ?? 0) === 0) {
-    for (const u of DEMO_USERS) {
-      const hash = await hashPin(u.pin);
+}
+
+// ---- Seed RBAC: katalog permission, peran bawaan, backfill roleId, pengguna ----
+
+async function seedRbac(db: Database): Promise<void> {
+  // 1) Katalog permission (upsert agar label/module selalu sinkron dengan kode)
+  for (const p of PERMISSIONS) {
+    await db.execute(
+      "INSERT INTO Permission (key, label, module) VALUES ($1, $2, $3) ON CONFLICT(key) DO UPDATE SET label = $4, module = $5",
+      [p.key, p.label, p.module, p.label, p.module],
+    );
+  }
+
+  // 2) Peran bawaan (insert bila belum ada; permission default hanya saat baru dibuat
+  //    agar penyesuaian superadmin tidak tertimpa saat restart)
+  for (const r of DEFAULT_ROLES) {
+    const existing = await db.select<{ id: string }[]>(
+      "SELECT id FROM Role WHERE name = $1",
+      [r.name],
+    );
+    if (!existing[0]) {
+      const roleId = uid();
       await db.execute(
-        "INSERT INTO User (id, name, username, pinHash, role, isActive, createdAt) VALUES ($1, $2, $3, $4, $5, 1, $6)",
-        [uid(), u.name, u.username, hash, u.role, nowIso()],
+        "INSERT INTO Role (id, name, isSuperadmin, isSystem, createdAt) VALUES ($1, $2, $3, 1, $4)",
+        [roleId, r.name, r.isSuperadmin ? 1 : 0, nowIso()],
       );
+      for (const key of r.permissions) {
+        await db.execute(
+          "INSERT OR IGNORE INTO RolePermission (roleId, permissionKey) VALUES ($1, $2)",
+          [roleId, key],
+        );
+      }
+    }
+  }
+
+  const roleRows = await db.select<{ id: string; name: string }[]>(
+    "SELECT id, name FROM Role",
+  );
+  const roleIdByName = new Map(roleRows.map((r) => [r.name, r.id]));
+  const legacyMap: Record<string, string> = {
+    OWNER: "Owner",
+    ADMIN: "Admin",
+    CASHIER: "Kasir",
+  };
+
+  // 3) Backfill roleId pengguna lama dari kolom `role` string
+  const noRole = await db.select<{ id: string; role: string }[]>(
+    "SELECT id, role FROM User WHERE roleId IS NULL",
+  );
+  for (const u of noRole) {
+    const rid = roleIdByName.get(legacyMap[u.role] ?? "Kasir");
+    if (rid) await db.execute("UPDATE User SET roleId = $1 WHERE id = $2", [rid, u.id]);
+  }
+
+  // 4) Seed pengguna
+  const insertUser = async (
+    name: string,
+    username: string,
+    pin: string,
+    roleId: string,
+  ) => {
+    const hash = await hashPin(pin);
+    await db.execute(
+      "INSERT INTO User (id, name, username, pinHash, role, roleId, isActive, createdAt) VALUES ($1, $2, $3, $4, 'CASHIER', $5, 1, $6)",
+      [uid(), name, username, hash, roleId, nowIso()],
+    );
+  };
+
+  const count = await db.select<{ c: number }[]>("SELECT COUNT(*) AS c FROM User");
+  if ((count[0]?.c ?? 0) === 0) {
+    // Instalasi baru → seed semua pengguna demo
+    for (const u of DEMO_USERS) {
+      const roleId = roleIdByName.get(u.roleName);
+      if (roleId) await insertUser(u.name, u.username, u.pin, roleId);
+    }
+  } else {
+    // Instalasi lama → pastikan minimal 1 superadmin aktif tersedia
+    const superRoleId = roleIdByName.get("Superadmin");
+    const sa = DEMO_USERS.find((u) => u.roleName === "Superadmin");
+    if (superRoleId && sa) {
+      const hasSuper = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM User WHERE roleId = $1 AND isActive = 1",
+        [superRoleId],
+      );
+      const exists = await db.select<{ id: string }[]>(
+        "SELECT id FROM User WHERE lower(username) = lower($1)",
+        [sa.username],
+      );
+      if ((hasSuper[0]?.c ?? 0) === 0 && !exists[0]) {
+        await insertUser(sa.name, sa.username, sa.pin, superRoleId);
+      }
     }
   }
 }

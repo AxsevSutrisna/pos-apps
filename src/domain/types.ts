@@ -1,15 +1,29 @@
 // Tipe domain — cerminan skema database (lihat legacy/prisma/schema.prisma).
 // Tanggal disimpan sebagai string ISO agar seragam antara mock & SQLite.
 
-export type Role = "OWNER" | "ADMIN" | "CASHIER";
+export interface Permission {
+  key: string;
+  label: string;
+  module: string;
+}
 
-/** Pengguna (data publik — tanpa PIN/hash). */
+export interface Role {
+  id: string;
+  name: string;
+  isSuperadmin: boolean;
+  isSystem: boolean; // peran bawaan — tak boleh dihapus/ganti nama
+}
+
+/** Pengguna (data publik — tanpa PIN/hash), dengan peran & permission efektif. */
 export interface User {
   id: string;
   name: string;
   username: string;
-  role: Role;
   isActive: boolean;
+  roleId: string;
+  roleName: string;
+  isSuperadmin: boolean;
+  permissions: string[]; // key permission efektif; kosong utk superadmin (bypass)
 }
 
 export interface Category {

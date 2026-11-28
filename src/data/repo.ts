@@ -5,9 +5,11 @@
 import type { CartLine } from "@/domain/cart";
 import type {
   PayMethod,
+  Permission,
   PrinterConfig,
   Product,
   ProductRow,
+  Role,
   Sale,
   SalesReport,
   StoreInfo,
@@ -48,6 +50,32 @@ export interface SaleWithItems extends Sale {
   paymentList: { method: PayMethod; amount: number }[];
 }
 
+// ---- RBAC ----
+
+export interface RoleWithPermissions extends Role {
+  permissions: string[]; // key permission
+}
+
+export interface SaveRoleInput {
+  name: string;
+  permissions: string[];
+}
+
+export interface NewUserInput {
+  name: string;
+  username: string;
+  pin: string;
+  roleId: string;
+}
+
+export interface UpdateUserInput {
+  id: string;
+  name?: string;
+  roleId?: string;
+  isActive?: boolean;
+  pin?: string; // bila diisi → reset PIN
+}
+
 export interface Repo {
   findProductByCode(code: string): Promise<Product | null>;
   listProductsWithStock(): Promise<ProductRow[]>;
@@ -61,6 +89,14 @@ export interface Repo {
   getSalesReport(fromISO: string, toISO: string): Promise<SalesReport>;
   listUsers(): Promise<User[]>;
   login(username: string, pin: string): Promise<User | null>;
+  // RBAC
+  listPermissions(): Promise<Permission[]>;
+  listRoles(): Promise<RoleWithPermissions[]>;
+  createRole(input: SaveRoleInput): Promise<string>;
+  updateRole(id: string, input: SaveRoleInput): Promise<void>;
+  deleteRole(id: string): Promise<void>;
+  createUser(input: NewUserInput): Promise<string>;
+  updateUser(input: UpdateUserInput): Promise<void>;
 }
 
 export function isTauri(): boolean {
