@@ -10,3 +10,10 @@ body,
 body {
   margin: 0;
 }
+
+/* Sembunyikan tombol reveal/clear bawaan Edge/WebView2 pada input,
+   agar hanya ikon mata buatan kita yang tampil. */
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}
