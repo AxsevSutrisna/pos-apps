@@ -113,6 +113,7 @@ export interface ProductRow {
   categoryName: string | null;
   costPrice: number;
   sellPrice: number;
+  taxRate: number;
   isActive: boolean;
   barcode: string | null;
   stock: number;
@@ -140,6 +141,7 @@ export interface SalesReport {
   estProfit: number; // estimasi laba kotor (harga jual - harga beli saat ini)
   byMethod: { method: PayMethod; amount: number; count: number }[];
   topProducts: { productId: string; name: string; qty: number; revenue: number }[];
+  productSales: { productId: string; name: string; qty: number; revenue: number }[]; // semua produk terjual (urut qty desc)
   daily: { date: string; revenue: number; count: number }[]; // per hari dlm rentang
   recent: { number: string; at: string; total: number }[]; // transaksi terbaru
 }

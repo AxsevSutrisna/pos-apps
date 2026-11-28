@@ -1,9 +1,11 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { createHashRouter, RouterProvider } from "react-router-dom";
+import "@fontsource-variable/inter";
 import "./index.css";
 import { AuthProvider } from "@/app/auth";
 import { Protected } from "@/app/Protected";
+import { AppLayout } from "@/app/AppLayout";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { Dashboard } from "@/features/home/Dashboard";
 import { KasirPage } from "@/features/pos/KasirPage";
@@ -17,54 +19,64 @@ import { PeranPage } from "@/features/peran/PeranPage";
 // Setiap rute dibatasi oleh permission (lihat domain/rbac.ts).
 const router = createHashRouter([
   { path: "/login", element: <LoginPage /> },
-  { path: "/", element: <Protected><Dashboard /></Protected> },
   {
-    path: "/kasir",
+    // Shell dengan sidebar — butuh sesi login; tiap anak dijaga permission-nya.
     element: (
-      <Protected permission="pos.use">
-        <KasirPage />
+      <Protected>
+        <AppLayout />
       </Protected>
     ),
-  },
-  {
-    path: "/produk",
-    element: (
-      <Protected permission="produk.view">
-        <ProdukPage />
-      </Protected>
-    ),
-  },
-  {
-    path: "/laporan",
-    element: (
-      <Protected permission="laporan.view">
-        <LaporanPage />
-      </Protected>
-    ),
-  },
-  {
-    path: "/pengaturan",
-    element: (
-      <Protected permission="pengaturan.manage">
-        <PengaturanPage />
-      </Protected>
-    ),
-  },
-  {
-    path: "/pengguna",
-    element: (
-      <Protected permission="users.manage">
-        <PenggunaPage />
-      </Protected>
-    ),
-  },
-  {
-    path: "/peran",
-    element: (
-      <Protected permission="roles.manage">
-        <PeranPage />
-      </Protected>
-    ),
+    children: [
+      { path: "/", element: <Dashboard /> },
+      {
+        path: "/kasir",
+        element: (
+          <Protected permission="pos.use">
+            <KasirPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/produk",
+        element: (
+          <Protected permission="produk.view">
+            <ProdukPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/laporan",
+        element: (
+          <Protected permission="laporan.view">
+            <LaporanPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/pengaturan",
+        element: (
+          <Protected permission="pengaturan.manage">
+            <PengaturanPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/pengguna",
+        element: (
+          <Protected permission="users.manage">
+            <PenggunaPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/peran",
+        element: (
+          <Protected permission="roles.manage">
+            <PeranPage />
+          </Protected>
+        ),
+      },
+    ],
   },
 ]);
 

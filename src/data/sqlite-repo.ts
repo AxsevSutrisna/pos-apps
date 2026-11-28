@@ -130,7 +130,7 @@ export async function createSqliteRepo(): Promise<Repo> {
       const rows = await db.select<
         (Omit<ProductRow, "isActive"> & { isActive: number })[]
       >(
-        `SELECT p.id, p.name, p.sku, p.unit, p.costPrice, p.sellPrice, p.isActive,
+        `SELECT p.id, p.name, p.sku, p.unit, p.costPrice, p.sellPrice, p.taxRate, p.isActive,
                 c.name AS categoryName,
                 bc.code AS barcode,
                 COALESCE(st.stock, 0) AS stock

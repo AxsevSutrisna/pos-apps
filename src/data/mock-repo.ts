@@ -319,6 +319,7 @@ export function createMockRepo(): Repo {
             categoryName: cat?.name ?? null,
             costPrice: p.costPrice,
             sellPrice: p.sellPrice,
+            taxRate: p.taxRate,
             isActive: p.isActive,
             barcode: bc?.code ?? null,
             stock: stockOf(p.id),

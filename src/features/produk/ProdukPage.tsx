@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { formatRupiah } from "@/domain/format";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { getRepo } from "@/data/repo";
 import type { ProductRow } from "@/domain/types";
 import { useAuth } from "@/app/auth";
-import { DialogButtons, Field, Input, Overlay, StockBadge } from "@/components";
+import { Field, Input, Modal, ModalFooter, StockBadge } from "@/components";
 
 export function ProdukPage() {
   const { can } = useAuth();
@@ -38,48 +37,45 @@ export function ProdukPage() {
   );
 
   return (
-    <main className="min-h-screen bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex max-w-5xl items-center gap-3">
-          <Link to="/" className="text-sm text-slate-500 hover:text-teal-700 dark:hover:text-teal-400">
-            ← Beranda
-          </Link>
-          <h1 className="text-lg font-bold">Produk &amp; Stok</h1>
-          <span className="ml-1 text-sm text-slate-400">{products.length} item</span>
+    <div className="min-h-full">
+      <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
+        <h1 className="text-xl font-bold">Produk &amp; Stok</h1>
+        <p className="text-sm text-ink-muted">
+          {products.length} produk · katalog, harga &amp; stok real-time
+        </p>
+      </header>
+
+      <div className="px-6 py-5">
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Cari nama / SKU / barcode / kategori…"
+            className="min-w-0 flex-1 rounded-xl border border-line bg-subtle px-4 py-2.5 text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+          />
+          <p className="text-sm text-ink-muted">
+            Nilai stok (modal):{" "}
+            <b className="tabular-nums text-ink">
+              {formatRupiah(totalStockValue)}
+            </b>
+          </p>
           {canManage && (
             <button
               onClick={() => {
                 setShowForm(true);
                 setError(null);
               }}
-              className="ml-auto rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-600"
+              className="shrink-0 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
             >
               + Tambah Produk
             </button>
           )}
         </div>
-      </header>
 
-      <div className="mx-auto max-w-5xl p-4">
-        <div className="mb-3 flex flex-wrap items-center gap-3">
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Cari nama / SKU / barcode / kategori…"
-            className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-4 py-2.5 outline-none focus:border-teal-600 dark:border-slate-700 dark:bg-slate-900"
-          />
-          <p className="text-sm text-slate-500">
-            Nilai stok (modal):{" "}
-            <b className="tabular-nums text-slate-700 dark:text-slate-200">
-              {formatRupiah(totalStockValue)}
-            </b>
-          </p>
-        </div>
-
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[640px] text-sm">
             <thead>
-              <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800">
+              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                 <th className="px-4 py-3 font-semibold">Produk</th>
                 <th className="px-4 py-3 font-semibold">Kategori</th>
                 <th className="px-4 py-3 text-right font-semibold">Harga Jual</th>
@@ -87,16 +83,16 @@ export function ProdukPage() {
                 <th className="px-4 py-3 text-right font-semibold">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="divide-y divide-line">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
                     Tidak ada produk cocok.
                   </td>
                 </tr>
@@ -105,12 +101,12 @@ export function ProdukPage() {
                   <tr key={p.id}>
                     <td className="px-4 py-3">
                       <p className="font-medium">{p.name}</p>
-                      <p className="text-xs text-slate-400 tabular-nums">
+                      <p className="text-xs text-ink-faint tabular-nums">
                         {p.sku ?? "—"}
                         {p.barcode ? ` · ${p.barcode}` : ""} · {p.unit}
                       </p>
                     </td>
-                    <td className="px-4 py-3 text-slate-500">{p.categoryName ?? "—"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{p.categoryName ?? "—"}</td>
                     <td className="px-4 py-3 text-right tabular-nums">
                       {formatRupiah(p.sellPrice)}
                     </td>
@@ -124,12 +120,12 @@ export function ProdukPage() {
                             setAdjustFor(p);
                             setError(null);
                           }}
-                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:border-teal-600 hover:text-teal-700 dark:border-slate-700 dark:hover:text-teal-400"
+                          className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
                         >
                           Sesuaikan
                         </button>
                       ) : (
-                        <span className="text-xs text-slate-300">—</span>
+                        <span className="text-xs text-ink-faint">—</span>
                       )}
                     </td>
                   </tr>
@@ -168,7 +164,7 @@ export function ProdukPage() {
           {error}
         </p>
       )}
-    </main>
+    </div>
   );
 }
 
@@ -223,9 +219,16 @@ function AddProductDialog({
   }
 
   return (
-    <Overlay onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3">
-        <h2 className="text-lg font-bold">Tambah Produk</h2>
+    <Modal
+      title="Tambah Produk"
+      subtitle="Lengkapi data produk baru"
+      onClose={onClose}
+      onSubmit={submit}
+      size="lg"
+      busy={pending}
+      footer={<ModalFooter pending={pending} onClose={onClose} label="Simpan Produk" />}
+    >
+      <div className="space-y-3">
         <Field label="Nama produk *">
           <Input value={form.name} onChange={set("name")} autoFocus required />
         </Field>
@@ -256,9 +259,8 @@ function AddProductDialog({
             <Input value={form.openingStock} onChange={set("openingStock")} inputMode="numeric" />
           </Field>
         </div>
-        <DialogButtons pending={pending} onClose={onClose} label="Simpan Produk" />
-      </form>
-    </Overlay>
+      </div>
+    </Modal>
   );
 }
 
@@ -301,10 +303,15 @@ function AdjustStockDialog({
   }
 
   return (
-    <Overlay onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3">
-        <h2 className="text-lg font-bold">Sesuaikan Stok</h2>
-        <p className="text-sm text-slate-500">{product.name}</p>
+    <Modal
+      title="Sesuaikan Stok"
+      subtitle={product.name}
+      onClose={onClose}
+      onSubmit={submit}
+      busy={pending}
+      footer={<ModalFooter pending={pending} onClose={onClose} label="Simpan Penyesuaian" />}
+    >
+      <div className="space-y-3">
         <p className="text-sm">
           Stok sekarang:{" "}
           <b className="tabular-nums">
@@ -323,9 +330,8 @@ function AdjustStockDialog({
         <Field label="Catatan (opsional)">
           <Input value={note} onChange={setNote} placeholder="mis. hasil opname bulanan" />
         </Field>
-        <DialogButtons pending={pending} onClose={onClose} label="Simpan Penyesuaian" />
-      </form>
-    </Overlay>
+      </div>
+    </Modal>
   );
 }
 

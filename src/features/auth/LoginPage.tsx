@@ -37,27 +37,27 @@ export function LoginPage() {
   const invalid = !!error;
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-gradient-to-b from-slate-100 to-slate-200 px-4 py-10 text-slate-900 dark:from-slate-950 dark:to-slate-900 dark:text-slate-100">
+    <main className="flex min-h-screen items-center justify-center bg-panel px-4 py-10 text-ink">
       <div className="w-full max-w-sm">
         {/* Brand */}
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-lg shadow-teal-600/30">
+          <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-600 text-white shadow-brand">
             <BagIcon />
           </div>
           <h1 className="text-2xl font-bold tracking-tight">POS Kasir</h1>
-          <p className="mt-1 text-sm text-slate-500">Masuk untuk mulai bekerja</p>
+          <p className="mt-1 text-sm text-ink-muted">Masuk untuk mulai bekerja</p>
         </div>
 
         <form
           onSubmit={submit}
           noValidate
-          className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+          className="rounded-2xl border border-line bg-card p-6 shadow-pop"
         >
           <div className="space-y-4">
             <div>
               <label
                 htmlFor="username"
-                className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-ink"
               >
                 Username
               </label>
@@ -72,14 +72,14 @@ export function LoginPage() {
                 spellCheck={false}
                 aria-invalid={invalid}
                 placeholder="mis. superadmin"
-                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base outline-none transition focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 dark:border-slate-700 dark:bg-slate-950"
+                className="w-full rounded-xl border border-line bg-subtle px-4 py-3 text-base text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
               />
             </div>
 
             <div>
               <label
                 htmlFor="pin"
-                className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-ink"
               >
                 PIN
               </label>
@@ -94,13 +94,13 @@ export function LoginPage() {
                   autoComplete="current-password"
                   aria-invalid={invalid}
                   placeholder="••••"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 pr-12 text-base tracking-widest outline-none transition focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 dark:border-slate-700 dark:bg-slate-950"
+                  className="w-full rounded-xl border border-line bg-subtle px-4 py-3 pr-12 text-base tracking-widest text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPin((v) => !v)}
                   aria-label={showPin ? "Sembunyikan PIN" : "Tampilkan PIN"}
-                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 transition hover:text-slate-600 dark:hover:text-slate-200"
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-ink-faint transition hover:text-ink"
                 >
                   {showPin ? <EyeOffIcon /> : <EyeIcon />}
                 </button>
@@ -122,7 +122,7 @@ export function LoginPage() {
           <button
             type="submit"
             disabled={busy || !username.trim() || !pin}
-            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-teal-600 py-3 text-base font-semibold text-white shadow-lg shadow-teal-600/25 transition hover:bg-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-600/40 disabled:cursor-not-allowed disabled:opacity-50"
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 py-3 text-base font-semibold text-white shadow-brand transition hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy ? (
               <>
@@ -135,7 +135,7 @@ export function LoginPage() {
           </button>
         </form>
 
-        <details className="mt-4 rounded-xl border border-slate-200 bg-white/60 px-4 py-2.5 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900/50">
+        <details className="mt-4 rounded-xl border border-line bg-subtle px-4 py-2.5 text-xs text-ink-muted">
           <summary className="cursor-pointer select-none font-medium">
             Akun demo
           </summary>

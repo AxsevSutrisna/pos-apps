@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { getRepo, type RoleWithPermissions } from "@/data/repo";
 import type { User } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
-import { DialogButtons, Field, Input, Overlay } from "@/components";
+import { Field, Input, Modal, ModalFooter } from "@/components";
 
 export function PenggunaPage() {
   const { data, loading, reload } = useAsyncData(async () => {
@@ -19,31 +18,28 @@ export function PenggunaPage() {
   const [error, setError] = useState<string | null>(null);
 
   return (
-    <main className="min-h-screen bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex max-w-4xl items-center gap-3">
-          <Link to="/" className="text-sm text-slate-500 hover:text-teal-700 dark:hover:text-teal-400">
-            ← Beranda
-          </Link>
-          <h1 className="text-lg font-bold">Pengguna</h1>
-          <span className="ml-1 text-sm text-slate-400">{users.length} akun</span>
+    <div className="min-h-full">
+      <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
+        <h1 className="text-xl font-bold">Pengguna</h1>
+        <p className="text-sm text-ink-muted">{users.length} akun pengguna</p>
+      </header>
+
+      <div className="px-6 py-5">
+        <div className="mb-4 flex justify-end">
           <button
             onClick={() => {
               setShowAdd(true);
               setError(null);
             }}
-            className="ml-auto rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-600"
+            className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
           >
             + Tambah Pengguna
           </button>
         </div>
-      </header>
-
-      <div className="mx-auto max-w-4xl p-4">
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[560px] text-sm">
             <thead>
-              <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800">
+              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                 <th className="px-4 py-3 font-semibold">Nama</th>
                 <th className="px-4 py-3 font-semibold">Username</th>
                 <th className="px-4 py-3 font-semibold">Peran</th>
@@ -51,10 +47,10 @@ export function PenggunaPage() {
                 <th className="px-4 py-3 text-right font-semibold">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="divide-y divide-line">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
                   </td>
                 </tr>
@@ -62,17 +58,17 @@ export function PenggunaPage() {
                 users.map((u) => (
                   <tr key={u.id}>
                     <td className="px-4 py-3 font-medium">{u.name}</td>
-                    <td className="px-4 py-3 text-slate-500">{u.username}</td>
+                    <td className="px-4 py-3 text-ink-muted">{u.username}</td>
                     <td className="px-4 py-3">
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      <span className="rounded-full bg-subtle px-2 py-0.5 text-xs font-medium text-ink-muted">
                         {u.roleName}
                       </span>
                     </td>
                     <td className="px-4 py-3">
                       {u.isActive ? (
-                        <span className="text-emerald-600 dark:text-emerald-400">Aktif</span>
+                        <span className="font-medium text-emerald-600 dark:text-emerald-400">Aktif</span>
                       ) : (
-                        <span className="text-slate-400">Nonaktif</span>
+                        <span className="text-ink-faint">Nonaktif</span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
@@ -81,7 +77,7 @@ export function PenggunaPage() {
                           setEdit(u);
                           setError(null);
                         }}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:border-teal-600 hover:text-teal-700 dark:border-slate-700 dark:hover:text-teal-400"
+                        className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
                       >
                         Ubah
                       </button>
@@ -122,7 +118,7 @@ export function PenggunaPage() {
           {error}
         </p>
       )}
-    </main>
+    </div>
   );
 }
 
@@ -173,9 +169,21 @@ function UserDialog({
   }
 
   return (
-    <Overlay onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3">
-        <h2 className="text-lg font-bold">{isEdit ? "Ubah Pengguna" : "Tambah Pengguna"}</h2>
+    <Modal
+      title={isEdit ? "Ubah Pengguna" : "Tambah Pengguna"}
+      subtitle="Akun & peran pengguna"
+      onClose={onClose}
+      onSubmit={submit}
+      busy={pending}
+      footer={
+        <ModalFooter
+          pending={pending}
+          onClose={onClose}
+          label={isEdit ? "Simpan Perubahan" : "Tambah Pengguna"}
+        />
+      }
+    >
+      <div className="space-y-3">
         <Field label="Nama *">
           <Input value={name} onChange={setName} autoFocus required />
         </Field>
@@ -186,7 +194,7 @@ function UserDialog({
           <select
             value={roleId}
             onChange={(e) => setRoleId(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 outline-none focus:border-teal-600 dark:border-slate-700 dark:bg-slate-950"
+            className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
           >
             {roles.map((r) => (
               <option key={r.id} value={r.id}>
@@ -199,18 +207,32 @@ function UserDialog({
           <Input value={pin} onChange={setPin} inputMode="numeric" required={!isEdit} />
         </Field>
         {isEdit && (
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex cursor-pointer items-center gap-3 rounded-lg py-1.5 text-sm">
             <input
               type="checkbox"
               checked={isActive}
               onChange={(e) => setIsActive(e.target.checked)}
-              className="h-4 w-4 accent-teal-700"
+              className="sr-only"
             />
+            <span
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+                isActive ? "border-brand-600 bg-brand-600 text-white" : "border-line bg-card"
+              }`}
+            >
+              {isActive && <CheckIcon />}
+            </span>
             Akun aktif
           </label>
         )}
-        <DialogButtons pending={pending} onClose={onClose} label={isEdit ? "Simpan" : "Tambah"} />
-      </form>
-    </Overlay>
+      </div>
+    </Modal>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
   );
 }

@@ -66,15 +66,15 @@ export function buildSalesReport(
     e.revenue += i.lineTotal;
     prodMap.set(i.productId, e);
   }
-  const topProducts = [...prodMap.entries()]
+  const productSales = [...prodMap.entries()]
     .map(([productId, v]) => ({
       productId,
       name: v.name,
       qty: v.qty,
       revenue: v.revenue,
     }))
-    .sort((a, b) => b.qty - a.qty)
-    .slice(0, 5);
+    .sort((a, b) => b.qty - a.qty);
+  const topProducts = productSales.slice(0, 5);
 
   // Penjualan harian (isi semua hari dalam rentang, termasuk yang nol)
   const dayAgg = new Map<string, { revenue: number; count: number }>();
@@ -110,6 +110,7 @@ export function buildSalesReport(
     estProfit,
     byMethod,
     topProducts,
+    productSales,
     daily,
     recent,
   };
