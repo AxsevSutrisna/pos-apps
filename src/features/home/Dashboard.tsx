@@ -15,16 +15,13 @@ export function Dashboard() {
   const { user } = useAuth();
   const [days, setDays] = useState(7);
 
-  // Produk (sekali muat) — untuk stok & barang tidak laku.
+  // Katalog (sekali muat) — untuk stok & barang tidak laku (agregat per produk).
   const { data: base } = useAsyncData(async () => {
     const r = await getRepo();
-    const [products, store] = await Promise.all([
-      r.listProductsWithStock(),
-      r.getStore(),
-    ]);
-    return { products, store };
+    const [catalog, store] = await Promise.all([r.listCatalog(), r.getStore()]);
+    return { catalog, store };
   });
-  const products = base?.products ?? [];
+  const products = base?.catalog ?? [];
 
   // Laporan penjualan untuk rentang terpilih.
   const { from, to } = useMemo(() => {
@@ -38,18 +35,22 @@ export function Dashboard() {
   }, [days]);
 
   const [report, setReport] = useState<SalesReport | null>(null);
+  const [purchases, setPurchases] = useState(0);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    getRepo()
-      .then((r) => r.getSalesReport(from, to))
-      .then((rep) => {
-        if (alive) {
-          setReport(rep);
-          setLoading(false);
-        }
-      });
+    getRepo().then(async (r) => {
+      const [rep, pt] = await Promise.all([
+        r.getSalesReport(from, to),
+        r.purchasesTotal(from, to),
+      ]);
+      if (alive) {
+        setReport(rep);
+        setPurchases(pt);
+        setLoading(false);
+      }
+    });
     return () => {
       alive = false;
     };
@@ -61,7 +62,20 @@ export function Dashboard() {
   const salesCount = report?.salesCount ?? 0;
   const itemsSold = report?.itemsSold ?? 0;
 
-  const active = useMemo(() => products.filter((p) => p.isActive), [products]);
+  // Agregat stok & modal per produk (jumlah antar varian).
+  const active = useMemo(
+    () =>
+      products
+        .filter((p) => p.isActive)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          unit: p.unit,
+          stock: p.variants.reduce((s, v) => s + v.stock, 0),
+          capital: p.variants.reduce((s, v) => s + v.costPrice * Math.max(0, v.stock), 0),
+        })),
+    [products],
+  );
   const habis = useMemo(() => active.filter((p) => p.stock <= 0), [active]);
   const menipis = useMemo(
     () => active.filter((p) => p.stock > 0 && p.stock <= 5).sort((a, b) => a.stock - b.stock),
@@ -71,7 +85,7 @@ export function Dashboard() {
     const sold = new Set((report?.productSales ?? []).map((s) => s.productId));
     return active
       .filter((p) => p.stock > 0 && !sold.has(p.id))
-      .sort((a, b) => b.stock * b.costPrice - a.stock * a.costPrice);
+      .sort((a, b) => b.capital - a.capital);
   }, [active, report]);
 
   const top = report?.topProducts ?? [];
@@ -146,6 +160,15 @@ export function Dashboard() {
           />
         </div>
 
+        {/* Pengeluaran pembelian (barang masuk) — pengeluaran riil */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-4 py-3 shadow-card">
+          <span className="text-sm text-ink-muted">
+            Pengeluaran pembelian ({rangeLabel})
+            <span className="ml-2 text-xs text-ink-faint">barang masuk dari supplier · riil</span>
+          </span>
+          <b className="text-lg tabular-nums text-ink">{formatRupiah(purchases)}</b>
+        </div>
+
         {/* Grafik penjualan harian */}
         <Card title="Penjualan harian" className="mt-4">
           {report ? <DailyBars daily={report.daily} /> : <Skeleton h={180} />}
@@ -195,7 +218,7 @@ export function Dashboard() {
                   <li key={p.id} className="flex items-center justify-between gap-2 py-2.5 text-sm">
                     <span className="min-w-0 truncate font-medium">{p.name}</span>
                     <span className="shrink-0 tabular-nums text-ink-muted">
-                      {p.stock} {p.unit} · {formatRupiah(p.stock * p.costPrice)}
+                      {p.stock} {p.unit} · {formatRupiah(p.capital)}
                     </span>
                   </li>
                 ))}

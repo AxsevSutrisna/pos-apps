@@ -10,6 +10,8 @@ import { LoginPage } from "@/features/auth/LoginPage";
 import { Dashboard } from "@/features/home/Dashboard";
 import { KasirPage } from "@/features/pos/KasirPage";
 import { ProdukPage } from "@/features/produk/ProdukPage";
+import { StokPage } from "@/features/stok/StokPage";
+import { PembelianPage } from "@/features/pembelian/PembelianPage";
 import { PengaturanPage } from "@/features/pengaturan/PengaturanPage";
 import { LaporanPage } from "@/features/laporan/LaporanPage";
 import { PenggunaPage } from "@/features/pengguna/PenggunaPage";
@@ -41,6 +43,22 @@ const router = createHashRouter([
         element: (
           <Protected permission="produk.view">
             <ProdukPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/stok",
+        element: (
+          <Protected permission="produk.view">
+            <StokPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/pembelian",
+        element: (
+          <Protected permission="pembelian.manage">
+            <PembelianPage />
           </Protected>
         ),
       },

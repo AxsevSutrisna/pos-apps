@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getRepo, type RoleWithPermissions } from "@/data/repo";
 import type { User } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
-import { Field, Input, Modal, ModalFooter } from "@/components";
+import { Field, Input, Modal, ModalFooter, Pagination } from "@/components";
 
 export function PenggunaPage() {
   const { data, loading, reload } = useAsyncData(async () => {
@@ -17,6 +17,32 @@ export function PenggunaPage() {
   const [edit, setEdit] = useState<User | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Pencarian + filter + pagination (sisi klien)
+  const [query, setQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 10;
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return users.filter((u) => {
+      if (roleFilter !== "all" && u.roleId !== roleFilter) return false;
+      if (statusFilter === "active" && !u.isActive) return false;
+      if (statusFilter === "inactive" && u.isActive) return false;
+      if (q && !(u.name.toLowerCase().includes(q) || u.username.toLowerCase().includes(q)))
+        return false;
+      return true;
+    });
+  }, [users, query, roleFilter, statusFilter]);
+
+  // Kembali ke halaman 1 setiap kali filter/pencarian berubah.
+  useEffect(() => setPage(1), [query, roleFilter, statusFilter]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
   return (
     <div className="min-h-full">
       <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
@@ -25,13 +51,47 @@ export function PenggunaPage() {
       </header>
 
       <div className="px-6 py-5">
-        <div className="mb-4 flex justify-end">
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="relative min-w-[200px] flex-1">
+            <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-ink-faint">
+              <SearchIcon />
+            </span>
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cari nama / username…"
+              className="w-full rounded-xl border border-line bg-subtle py-2.5 pl-10 pr-4 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+            />
+          </div>
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            aria-label="Filter peran"
+            className="rounded-xl border border-line bg-subtle px-3 py-2.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+          >
+            <option value="all">Semua peran</option>
+            {roles.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            aria-label="Filter status"
+            className="rounded-xl border border-line bg-subtle px-3 py-2.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+          >
+            <option value="all">Semua status</option>
+            <option value="active">Aktif</option>
+            <option value="inactive">Nonaktif</option>
+          </select>
           <button
             onClick={() => {
               setShowAdd(true);
               setError(null);
             }}
-            className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
+            className="shrink-0 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
           >
             + Tambah Pengguna
           </button>
@@ -54,8 +114,16 @@ export function PenggunaPage() {
                     Memuat…
                   </td>
                 </tr>
+              ) : pageRows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
+                    {users.length === 0
+                      ? "Belum ada pengguna."
+                      : "Tidak ada pengguna cocok dengan filter."}
+                  </td>
+                </tr>
               ) : (
-                users.map((u) => (
+                pageRows.map((u) => (
                   <tr key={u.id}>
                     <td className="px-4 py-3 font-medium">{u.name}</td>
                     <td className="px-4 py-3 text-ink-muted">{u.username}</td>
@@ -88,6 +156,15 @@ export function PenggunaPage() {
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={safePage}
+          pageCount={pageCount}
+          total={filtered.length}
+          pageSize={PAGE_SIZE}
+          onPage={setPage}
+          unit="akun"
+        />
       </div>
 
       {showAdd && (
@@ -233,6 +310,15 @@ function CheckIcon() {
   return (
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
     </svg>
   );
 }

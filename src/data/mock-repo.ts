@@ -4,7 +4,7 @@
 // Data TIDAK persisten (hilang saat refresh) — hanya untuk mencoba UI.
 
 import { calcTotals, changeFor, lineTotal, type CartLine } from "@/domain/cart";
-import { invoiceNumber } from "@/domain/format";
+import { invoiceNumber, purchaseNumber } from "@/domain/format";
 import { buildSalesReport } from "@/domain/report";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
@@ -16,24 +16,33 @@ import type {
   Permission,
   PrinterConfig,
   Product,
-  ProductRow,
+  ProductVariant,
+  ProductWithVariants,
   Role,
+  PurchaseRow,
   Sale,
   SaleItem,
   SalesReport,
+  StockLedgerRow,
   StockMovement,
   StoreInfo,
+  Supplier,
   User,
+  VariantRow,
+  Warehouse,
 } from "@/domain/types";
 import type {
+  CreatePurchaseInput,
   CreateSaleInput,
   NewProductInput,
   NewUserInput,
+  NewVariantInput,
   Repo,
   RoleWithPermissions,
   SaleWithItems,
   SaveRoleInput,
   UpdateUserInput,
+  UpdateVariantInput,
 } from "./repo";
 
 // Data internal mock (PIN mentah — HANYA dev browser; SQLite pakai hash PBKDF2).
@@ -54,19 +63,60 @@ const uid = () =>
     ? crypto.randomUUID()
     : Math.random().toString(36).slice(2) + Date.now().toString(36);
 
+interface MockUnit {
+  id: string;
+  productId: string;
+  name: string;
+  factor: number;
+  isBase: boolean;
+  isActive: boolean;
+}
+
+interface MockPurchase {
+  id: string;
+  number: string;
+  supplierId: string | null;
+  at: string;
+  total: number;
+  note: string | null;
+  userId: string | null;
+}
+
+interface MockPurchaseItem {
+  id: string;
+  purchaseId: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  qty: number;
+  unitName: string;
+  unitFactor: number;
+  unitCost: number;
+  lineTotal: number;
+  avgCostAfter: number;
+}
+
 interface Store {
   categories: Category[];
   products: Product[];
+  variants: ProductVariant[];
+  productUnits: MockUnit[];
+  warehouses: Warehouse[];
   barcodes: Barcode[];
   movements: StockMovement[];
   sales: Sale[];
   saleItems: SaleItem[];
   payments: Payment[];
+  suppliers: Supplier[];
+  purchases: MockPurchase[];
+  purchaseItems: MockPurchaseItem[];
   store: StoreInfo;
   printer: PrinterConfig | null;
   roles: MockRole[];
   users: MockUser[];
 }
+
+const DEFAULT_WAREHOUSE_ID = "wh-default";
 
 // Pengaturan (toko + printer) dipersisten ke localStorage agar bertahan saat
 // refresh di browser dev. Data lain (produk/penjualan) tetap in-memory.
@@ -118,11 +168,15 @@ function seedSampleSales(s: Store) {
       for (let i = 0; i < itemCount; i++) {
         const p = pick(s.products);
         if (lines.some((l) => l.productId === p.id)) continue;
+        const variantId = s.variants.find((v) => v.productId === p.id)?.id ?? "";
         lines.push({
           productId: p.id,
+          variantId,
           name: p.name,
           price: p.sellPrice,
           qty: 1 + Math.floor(rng() * 2), // 1–2
+          unitName: p.unit,
+          unitFactor: 1,
           taxRate: p.taxRate,
         });
       }
@@ -152,19 +206,27 @@ function seedSampleSales(s: Store) {
         note: null,
       });
       for (const l of lines) {
+        const cost = s.products.find((pp) => pp.id === l.productId)?.costPrice ?? 0;
+        const variantId = s.variants.find((v) => v.productId === l.productId)?.id ?? "";
         s.saleItems.push({
           id: uid(),
           saleId,
           productId: l.productId,
+          variantId,
           name: l.name,
           qty: l.qty,
           price: l.price,
+          cost,
+          unitName: l.unitName,
+          unitFactor: l.unitFactor,
           discount: 0,
           lineTotal: lineTotal(l),
         });
         s.movements.push({
           id: uid(),
           productId: l.productId,
+          variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
           type: "SALE",
           qty: -l.qty,
           ref: number,
@@ -182,11 +244,19 @@ function seed(): Store {
   const s: Store = {
     categories: [],
     products: [],
+    variants: [],
+    productUnits: [],
+    warehouses: [
+      { id: DEFAULT_WAREHOUSE_ID, name: "Gudang Utama", isDefault: true, isActive: true },
+    ],
     barcodes: [],
     movements: [],
     sales: [],
     saleItems: [],
     payments: [],
+    suppliers: [],
+    purchases: [],
+    purchaseItems: [],
     store: settings.store,
     printer: settings.printer,
     roles: [],
@@ -235,11 +305,37 @@ function seed(): Store {
         isActive: true,
       };
       s.products.push(product);
-      s.barcodes.push({ id: uid(), code: p.barcode, productId: product.id });
+      s.productUnits.push({
+        id: uid(),
+        productId: product.id,
+        name: product.unit,
+        factor: 1,
+        isBase: true,
+        isActive: true,
+      });
+      const variant: ProductVariant = {
+        id: uid(),
+        productId: product.id,
+        name: "Default",
+        sku: p.sku,
+        costPrice: p.cost,
+        sellPrice: p.sell,
+        taxRate: p.taxRate ?? 0,
+        isActive: true,
+      };
+      s.variants.push(variant);
+      s.barcodes.push({
+        id: uid(),
+        code: p.barcode,
+        productId: product.id,
+        variantId: variant.id,
+      });
       if (p.stock > 0) {
         s.movements.push({
           id: uid(),
           productId: product.id,
+          variantId: variant.id,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
           type: "OPNAME",
           qty: p.stock,
           ref: "SEED-STOK-AWAL",
@@ -267,10 +363,32 @@ export function createMockRepo(): Repo {
     }
   };
 
-  const stockOf = (productId: string) =>
+  const variantStockOf = (variantId: string) =>
     db.movements
-      .filter((m) => m.productId === productId)
+      .filter((m) => m.variantId === variantId)
       .reduce((sum, m) => sum + m.qty, 0);
+
+  // Varian → baris terhitung (nama produk, kategori, barcode, stok).
+  const variantRow = (v: ProductVariant): VariantRow => {
+    const p = db.products.find((x) => x.id === v.productId);
+    const cat = p ? db.categories.find((c) => c.id === p.categoryId) : undefined;
+    const bc = db.barcodes.find((b) => b.variantId === v.id);
+    return {
+      id: v.id,
+      productId: v.productId,
+      productName: p?.name ?? "—",
+      variantName: v.name,
+      sku: v.sku,
+      barcode: bc?.code ?? null,
+      unit: p?.unit ?? "pcs",
+      categoryName: cat?.name ?? null,
+      costPrice: v.costPrice,
+      sellPrice: v.sellPrice,
+      taxRate: v.taxRate,
+      isActive: v.isActive,
+      stock: variantStockOf(v.id),
+    };
+  };
 
   const roleOf = (roleId: string) => db.roles.find((r) => r.id === roleId);
   const toPublicUser = (u: MockUser): User => {
@@ -288,46 +406,6 @@ export function createMockRepo(): Repo {
   };
 
   return {
-    async findProductByCode(raw) {
-      const code = raw.trim();
-      if (!code) return null;
-      const bc = db.barcodes.find((b) => b.code === code);
-      if (bc) {
-        const p = db.products.find((x) => x.id === bc.productId && x.isActive);
-        if (p) return p;
-      }
-      const lower = code.toLowerCase();
-      return (
-        db.products.find(
-          (p) =>
-            p.isActive &&
-            (p.sku === code || p.name.toLowerCase().includes(lower)),
-        ) ?? null
-      );
-    },
-
-    async listProductsWithStock(): Promise<ProductRow[]> {
-      return db.products
-        .map((p) => {
-          const cat = db.categories.find((c) => c.id === p.categoryId);
-          const bc = db.barcodes.find((b) => b.productId === p.id);
-          return {
-            id: p.id,
-            name: p.name,
-            sku: p.sku,
-            unit: p.unit,
-            categoryName: cat?.name ?? null,
-            costPrice: p.costPrice,
-            sellPrice: p.sellPrice,
-            taxRate: p.taxRate,
-            isActive: p.isActive,
-            barcode: bc?.code ?? null,
-            stock: stockOf(p.id),
-          };
-        })
-        .sort((a, b) => a.name.localeCompare(b.name));
-    },
-
     async createProduct(input: NewProductInput) {
       const name = input.name.trim();
       if (!name) throw new Error("Nama produk wajib diisi");
@@ -364,14 +442,44 @@ export function createMockRepo(): Repo {
         isActive: true,
       };
       db.products.push(product);
+      // Satuan dasar produk (konversi; stok dalam satuan ini).
+      db.productUnits.push({
+        id: uid(),
+        productId: product.id,
+        name: product.unit,
+        factor: 1,
+        isBase: true,
+        isActive: true,
+      });
+
+      // Varian default per produk (fondasi P1) — dibuat sebelum barcode.
+      const variant: ProductVariant = {
+        id: uid(),
+        productId: product.id,
+        name: "Default",
+        sku,
+        costPrice: product.costPrice,
+        sellPrice: product.sellPrice,
+        taxRate: 0,
+        isActive: true,
+      };
+      db.variants.push(variant);
+
       if (barcode)
-        db.barcodes.push({ id: uid(), code: barcode, productId: product.id });
+        db.barcodes.push({
+          id: uid(),
+          code: barcode,
+          productId: product.id,
+          variantId: variant.id,
+        });
 
       const opening = Math.round(input.openingStock ?? 0);
       if (opening > 0) {
         db.movements.push({
           id: uid(),
           productId: product.id,
+          variantId: variant.id,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
           type: "OPNAME",
           qty: opening,
           ref: "STOK-AWAL",
@@ -382,15 +490,142 @@ export function createMockRepo(): Repo {
       return product.id;
     },
 
-    async adjustStock(productId, delta, note) {
+    async listCatalog(): Promise<ProductWithVariants[]> {
+      return db.products
+        .map((p) => {
+          const cat = db.categories.find((c) => c.id === p.categoryId);
+          const variants = db.variants
+            .filter((v) => v.productId === p.id)
+            .map((v) => variantRow(v))
+            .sort((a, b) => a.variantName.localeCompare(b.variantName));
+          const units = db.productUnits
+            .filter((u) => u.productId === p.id && u.isActive)
+            .sort((a, b) => (b.isBase ? 1 : 0) - (a.isBase ? 1 : 0) || a.factor - b.factor)
+            .map((u) => ({ id: u.id, name: u.name, factor: u.factor, isBase: u.isBase }));
+          return {
+            id: p.id,
+            name: p.name,
+            categoryName: cat?.name ?? null,
+            unit: p.unit,
+            isActive: p.isActive,
+            variants,
+            units,
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    async findVariantByCode(raw): Promise<VariantRow | null> {
+      const code = raw.trim();
+      if (!code) return null;
+      const activeProduct = (pid: string) =>
+        db.products.some((p) => p.id === pid && p.isActive);
+      const bc = db.barcodes.find((b) => b.code === code);
+      if (bc) {
+        const v = db.variants.find((x) => x.id === bc.variantId && x.isActive);
+        if (v && activeProduct(v.productId)) return variantRow(v);
+      }
+      const lower = code.toLowerCase();
+      const v = db.variants.find((x) => {
+        if (!x.isActive || !activeProduct(x.productId)) return false;
+        const p = db.products.find((pp) => pp.id === x.productId);
+        return (
+          x.sku === code ||
+          x.name.toLowerCase().includes(lower) ||
+          (p?.name.toLowerCase().includes(lower) ?? false)
+        );
+      });
+      return v ? variantRow(v) : null;
+    },
+
+    async createVariant(productId, input: NewVariantInput): Promise<string> {
+      const name = input.name.trim() || "Default";
+      if (input.costPrice < 0 || input.sellPrice < 0)
+        throw new Error("Harga tidak boleh negatif");
+      if (!db.products.some((p) => p.id === productId))
+        throw new Error("Produk tidak ditemukan");
+      const sku = input.sku?.trim() || null;
+      const barcode = input.barcode?.trim() || null;
+      if (sku && db.variants.some((v) => v.sku === sku))
+        throw new Error(`SKU "${sku}" sudah dipakai varian lain`);
+      if (barcode && db.barcodes.some((b) => b.code === barcode))
+        throw new Error(`Barcode "${barcode}" sudah dipakai`);
+      const variant: ProductVariant = {
+        id: uid(),
+        productId,
+        name,
+        sku,
+        costPrice: Math.round(input.costPrice),
+        sellPrice: Math.round(input.sellPrice),
+        taxRate: 0,
+        isActive: true,
+      };
+      db.variants.push(variant);
+      if (barcode)
+        db.barcodes.push({ id: uid(), code: barcode, productId, variantId: variant.id });
+      const opening = Math.round(input.openingStock ?? 0);
+      if (opening > 0) {
+        db.movements.push({
+          id: uid(),
+          productId,
+          variantId: variant.id,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
+          type: "OPNAME",
+          qty: opening,
+          ref: "STOK-AWAL",
+          at: new Date().toISOString(),
+          userId: null,
+        });
+      }
+      return variant.id;
+    },
+
+    async updateVariant(input: UpdateVariantInput): Promise<void> {
+      const v = db.variants.find((x) => x.id === input.id);
+      if (!v) throw new Error("Varian tidak ditemukan");
+      if (input.name !== undefined && input.name.trim()) v.name = input.name.trim();
+      if (input.costPrice !== undefined) v.costPrice = Math.round(Math.max(0, input.costPrice));
+      if (input.sellPrice !== undefined) v.sellPrice = Math.round(Math.max(0, input.sellPrice));
+      if (input.isActive !== undefined) v.isActive = input.isActive;
+      if (input.sku !== undefined) {
+        const sku = input.sku?.trim() || null;
+        if (sku && db.variants.some((x) => x.id !== v.id && x.sku === sku))
+          throw new Error(`SKU "${sku}" sudah dipakai varian lain`);
+        v.sku = sku;
+      }
+      if (input.barcode !== undefined) {
+        const barcode = input.barcode?.trim() || null;
+        if (barcode && db.barcodes.some((b) => b.code === barcode && b.variantId !== v.id))
+          throw new Error(`Barcode "${barcode}" sudah dipakai`);
+        db.barcodes = db.barcodes.filter((b) => b.variantId !== v.id);
+        if (barcode)
+          db.barcodes.push({ id: uid(), code: barcode, productId: v.productId, variantId: v.id });
+      }
+    },
+
+    async deleteVariant(id: string): Promise<void> {
+      const v = db.variants.find((x) => x.id === id);
+      if (!v) throw new Error("Varian tidak ditemukan");
+      const count = db.variants.filter((x) => x.productId === v.productId).length;
+      if (count <= 1) throw new Error("Produk harus punya minimal 1 varian");
+      if (db.saleItems.some((si) => si.variantId === id))
+        throw new Error("Varian sudah dipakai transaksi — nonaktifkan saja");
+      db.barcodes = db.barcodes.filter((b) => b.variantId !== id);
+      db.movements = db.movements.filter((m) => m.variantId !== id);
+      db.variants = db.variants.filter((x) => x.id !== id);
+    },
+
+    async adjustVariantStock(variantId, delta, note): Promise<void> {
       const d = Math.round(delta);
       if (!Number.isFinite(d) || d === 0)
         throw new Error("Jumlah penyesuaian tidak boleh nol");
-      if (!db.products.some((p) => p.id === productId))
-        throw new Error("Produk tidak ditemukan");
+      const v = db.variants.find((x) => x.id === variantId);
+      if (!v) throw new Error("Varian tidak ditemukan");
       db.movements.push({
         id: uid(),
-        productId,
+        productId: v.productId,
+        variantId,
+        warehouseId: DEFAULT_WAREHOUSE_ID,
         type: "ADJUSTMENT",
         qty: d,
         ref: note?.trim() || "Penyesuaian manual",
@@ -399,8 +634,87 @@ export function createMockRepo(): Repo {
       });
     },
 
+    async listStockLedger(limit = 200): Promise<StockLedgerRow[]> {
+      return [...db.movements]
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((m) => {
+          const p = db.products.find((x) => x.id === m.productId);
+          const v = db.variants.find((x) => x.id === m.variantId);
+          const u = db.users.find((x) => x.id === m.userId);
+          return {
+            id: m.id,
+            at: m.at,
+            type: m.type,
+            qty: m.qty,
+            ref: m.ref,
+            productName: p?.name ?? "—",
+            variantName: v?.name ?? "—",
+            unitName: p?.unit ?? "pcs",
+            userName: u?.name ?? null,
+          };
+        });
+    },
+
+    async addProductUnit(productId, input): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama satuan wajib diisi");
+      const factor = Math.round(input.factor);
+      if (!Number.isFinite(factor) || factor < 1)
+        throw new Error("Faktor konversi harus bilangan ≥ 1");
+      if (!db.products.some((p) => p.id === productId))
+        throw new Error("Produk tidak ditemukan");
+      if (
+        db.productUnits.some(
+          (u) =>
+            u.productId === productId &&
+            u.isActive &&
+            u.name.toLowerCase() === name.toLowerCase(),
+        )
+      )
+        throw new Error(`Satuan "${name}" sudah ada`);
+      const unit: MockUnit = {
+        id: uid(),
+        productId,
+        name,
+        factor,
+        isBase: false,
+        isActive: true,
+      };
+      db.productUnits.push(unit);
+      return unit.id;
+    },
+
+    async deleteProductUnit(id: string): Promise<void> {
+      const u = db.productUnits.find((x) => x.id === id);
+      if (!u) throw new Error("Satuan tidak ditemukan");
+      if (u.isBase) throw new Error("Satuan dasar tidak dapat dihapus");
+      db.productUnits = db.productUnits.filter((x) => x.id !== id);
+    },
+
     async createSale(input: CreateSaleInput): Promise<SaleWithItems> {
       if (!input.items.length) throw new Error("Keranjang kosong");
+
+      // Validasi: qty positif, varian ada & stok cukup (anti-oversell). Dilakukan
+      // sebelum mutasi apa pun sehingga tak ada penjualan separuh jadi (in-memory).
+      const need = new Map<string, { name: string; qty: number }>();
+      for (const l of input.items) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error(`Jumlah tidak valid untuk "${l.name}"`);
+        const e = need.get(l.variantId) ?? { name: l.name, qty: 0 };
+        e.qty += l.qty * (l.unitFactor || 1); // kebutuhan dalam satuan dasar
+        need.set(l.variantId, e);
+      }
+      const shortages: string[] = [];
+      for (const [vid, n] of need) {
+        if (!db.variants.some((v) => v.id === vid))
+          throw new Error(`Varian "${n.name}" tidak ditemukan`);
+        const stock = variantStockOf(vid);
+        if (n.qty > stock) shortages.push(`${n.name} (minta ${n.qty}, stok ${stock})`);
+      }
+      if (shortages.length)
+        throw new Error(`Stok tidak cukup untuk: ${shortages.join("; ")}`);
+
       const totals = calcTotals(input.items, input.orderDiscount ?? 0);
       const paid = input.payments.reduce((sum, p) => sum + p.amount, 0);
       if (paid < totals.total) throw new Error("Pembayaran kurang dari total");
@@ -433,22 +747,30 @@ export function createMockRepo(): Repo {
       db.sales.push(sale);
 
       const items = input.items.map((l: CartLine) => {
+        const variant = db.variants.find((v) => v.id === l.variantId);
+        const factor = l.unitFactor || 1;
         const si: SaleItem = {
           id: uid(),
           saleId: sale.id,
-          productId: l.productId,
+          productId: variant?.productId ?? l.productId,
+          variantId: l.variantId,
           name: l.name,
-          qty: l.qty,
-          price: l.price,
+          qty: l.qty, // dalam satuan terjual
+          price: l.price, // per satuan terjual
+          cost: (variant?.costPrice ?? 0) * factor, // HPP per satuan terjual
+          unitName: l.unitName,
+          unitFactor: factor,
           discount: l.discount ?? 0,
           lineTotal: lineTotal(l),
         };
         db.saleItems.push(si);
         db.movements.push({
           id: uid(),
-          productId: l.productId,
+          productId: si.productId,
+          variantId: l.variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
           type: "SALE",
-          qty: -l.qty,
+          qty: -(l.qty * factor), // kurangi stok dalam satuan dasar
           ref: number,
           at: now.toISOString(),
           userId: input.cashierId ?? null,
@@ -468,6 +790,135 @@ export function createMockRepo(): Repo {
       });
 
       return { ...sale, items, paymentList };
+    },
+
+    async listSuppliers(): Promise<Supplier[]> {
+      return db.suppliers
+        .filter((s) => s.isActive)
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    async createSupplier(input): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama supplier wajib diisi");
+      const s: Supplier = {
+        id: uid(),
+        name,
+        phone: input.phone?.trim() || null,
+        address: input.address?.trim() || null,
+        isActive: true,
+      };
+      db.suppliers.push(s);
+      return s.id;
+    },
+
+    async createPurchase(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }> {
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang diterima");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error("Jumlah terima harus lebih dari 0");
+        if (!Number.isFinite(l.unitCost) || l.unitCost < 0)
+          throw new Error("Harga beli tidak valid");
+        if (!db.variants.some((v) => v.id === l.variantId))
+          throw new Error("Varian tidak ditemukan");
+      }
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
+      const seq =
+        db.purchases.filter((p) => new Date(p.at).getTime() >= startOfDay).length + 1;
+      const number = purchaseNumber(now, seq);
+      const purchaseId = uid();
+      const userId = input.userId ?? null;
+
+      let total = 0;
+      for (const l of lines) {
+        const factor = l.unitFactor || 1;
+        const baseQty = l.qty * factor;
+        const costPerBase = Math.round(l.unitCost / factor);
+        const lineTotal = l.unitCost * l.qty;
+        total += lineTotal;
+        const variant = db.variants.find((v) => v.id === l.variantId)!;
+        const product = db.products.find((p) => p.id === variant.productId);
+        // Rata-rata bergerak: baca stok terkini (termasuk baris sebelumnya).
+        const curStock = variantStockOf(l.variantId);
+        const newStock = curStock + baseQty;
+        const newCost =
+          newStock > 0
+            ? Math.round((curStock * variant.costPrice + baseQty * costPerBase) / newStock)
+            : variant.costPrice;
+        variant.costPrice = newCost;
+        const name =
+          variant.name && variant.name !== "Default"
+            ? `${product?.name ?? ""} – ${variant.name}`
+            : product?.name ?? "";
+        db.movements.push({
+          id: uid(),
+          productId: variant.productId,
+          variantId: l.variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
+          type: "PURCHASE",
+          qty: baseQty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+        db.purchaseItems.push({
+          id: uid(),
+          purchaseId,
+          productId: variant.productId,
+          variantId: l.variantId,
+          name,
+          qty: l.qty,
+          unitName: l.unitName,
+          unitFactor: factor,
+          unitCost: l.unitCost,
+          lineTotal,
+          avgCostAfter: newCost,
+        });
+      }
+      db.purchases.push({
+        id: purchaseId,
+        number,
+        supplierId: input.supplierId ?? null,
+        at: iso,
+        total,
+        note: input.note ?? null,
+        userId,
+      });
+      return { id: purchaseId, number, total };
+    },
+
+    async listPurchases(limit = 100): Promise<PurchaseRow[]> {
+      return [...db.purchases]
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((pu) => ({
+          id: pu.id,
+          number: pu.number,
+          at: pu.at,
+          total: pu.total,
+          supplierName: db.suppliers.find((s) => s.id === pu.supplierId)?.name ?? null,
+          itemCount: db.purchaseItems.filter((pi) => pi.purchaseId === pu.id).length,
+        }));
+    },
+
+    async purchasesTotal(fromISO: string, toISO: string): Promise<number> {
+      const from = new Date(fromISO).getTime();
+      const to = new Date(toISO).getTime();
+      return db.purchases
+        .filter((p) => {
+          const t = new Date(p.at).getTime();
+          return t >= from && t <= to;
+        })
+        .reduce((s, p) => s + p.total, 0);
     },
 
     async getStore() {
@@ -509,9 +960,8 @@ export function createMockRepo(): Repo {
       const ids = new Set(inRange.map((sl) => sl.id));
       const items = db.saleItems.filter((i) => ids.has(i.saleId));
       const pays = db.payments.filter((p) => ids.has(p.saleId));
-      const costOf = (pid: string) =>
-        db.products.find((p) => p.id === pid)?.costPrice ?? 0;
-      return buildSalesReport(fromISO, toISO, inRange, items, pays, costOf);
+      // HPP sudah di-snapshot di SaleItem.cost.
+      return buildSalesReport(fromISO, toISO, inRange, items, pays);
     },
 
     async listUsers(): Promise<User[]> {

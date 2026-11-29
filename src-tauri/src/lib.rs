@@ -1,4 +1,6 @@
 mod printer;
+mod purchase;
+mod sale;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -16,6 +18,36 @@ pub fn run() {
             version: 2,
             description: "rbac_roles_permissions",
             sql: include_str!("../migrations/0002_rbac.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 3,
+            description: "saleitem_cost_snapshot",
+            sql: include_str!("../migrations/0003_saleitem_cost.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 4,
+            description: "variant_warehouse_foundation",
+            sql: include_str!("../migrations/0004_variant_warehouse.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 5,
+            description: "barcode_variant",
+            sql: include_str!("../migrations/0005_barcode_variant.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 6,
+            description: "product_units",
+            sql: include_str!("../migrations/0006_product_units.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 7,
+            description: "purchasing",
+            sql: include_str!("../migrations/0007_purchasing.sql"),
             kind: MigrationKind::Up,
         },
     ];
@@ -36,7 +68,11 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![printer::print_receipt])
+        .invoke_handler(tauri::generate_handler![
+            printer::print_receipt,
+            sale::create_sale_tx,
+            purchase::create_purchase_tx
+        ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
 }

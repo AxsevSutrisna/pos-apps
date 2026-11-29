@@ -6,12 +6,19 @@ import { printReceipt } from "@/services/printing";
 import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useAuth } from "@/app/auth";
-import type { PayMethod } from "@/domain/types";
+import type { PayMethod, VariantRow } from "@/domain/types";
 import { ProductGrid } from "./ProductGrid";
 import { PaymentDialog, type SaleResult } from "./PaymentDialog";
 
-/** Barang yang bisa ditambahkan ke keranjang (dari grid atau hasil scan). */
-type Addable = { id: string; name: string; sellPrice: number; taxRate: number };
+/** Nama tampilan baris keranjang: produk + varian (bila bukan "Default"). */
+function cartLineName(v: VariantRow): string {
+  return v.variantName && v.variantName !== "Default"
+    ? `${v.productName} – ${v.variantName}`
+    : v.productName;
+}
+
+/** Kunci baris keranjang = varian + satuan (pcs vs karton = baris berbeda). */
+const lineKey = (variantId: string, unitName: string) => `${variantId}|${unitName}`;
 
 export function KasirPage() {
   const { user } = useAuth();
@@ -23,7 +30,7 @@ export function KasirPage() {
     data: products,
     loading: productsLoading,
     reload: reloadProducts,
-  } = useAsyncData(() => getRepo().then((r) => r.listProductsWithStock()));
+  } = useAsyncData(() => getRepo().then((r) => r.listCatalog()));
 
   const [lines, setLines] = useState<CartLine[]>([]);
   const [query, setQuery] = useState("");
@@ -41,10 +48,14 @@ export function KasirPage() {
 
   const focusSearch = () => searchRef.current?.focus();
 
-  function addToCart(p: Addable) {
+  function addToCart(v: VariantRow, unit: { name: string; factor: number }) {
     setScanError(null);
+    const factor = unit.factor || 1;
+    const baseName = cartLineName(v);
+    const name = factor > 1 ? `${baseName} (${unit.name})` : baseName;
+    const key = lineKey(v.id, unit.name);
     setLines((prev) => {
-      const i = prev.findIndex((l) => l.productId === p.id);
+      const i = prev.findIndex((l) => lineKey(l.variantId, l.unitName) === key);
       if (i >= 0) {
         const next = [...prev];
         next[i] = { ...next[i], qty: next[i].qty + 1 };
@@ -52,34 +63,52 @@ export function KasirPage() {
       }
       return [
         ...prev,
-        { productId: p.id, name: p.name, price: p.sellPrice, qty: 1, taxRate: p.taxRate },
+        {
+          productId: v.productId,
+          variantId: v.id,
+          name,
+          price: v.sellPrice * factor,
+          qty: 1,
+          unitName: unit.name,
+          unitFactor: factor,
+          taxRate: v.taxRate,
+        },
       ];
     });
   }
 
   // Enter pada kolom cari: coba cocokkan barcode/SKU persis → tambah; jika tidak,
-  // dan hasil filter tinggal satu → tambah item itu. Selain itu biarkan memfilter grid.
+  // dan hasil filter tinggal satu varian → tambah item itu. Selain itu biarkan grid memfilter.
   async function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const code = query.trim();
     if (!code) return;
     try {
       const repo = await getRepo();
-      const product = await repo.findProductByCode(code);
-      if (product) {
-        addToCart(product);
+      const variant = await repo.findVariantByCode(code);
+      if (variant) {
+        addToCart(variant, { name: variant.unit, factor: 1 });
         setQuery("");
         return;
       }
-      const matches = (products ?? []).filter(
-        (p) =>
-          p.isActive &&
-          (p.name.toLowerCase().includes(code.toLowerCase()) ||
-            p.sku?.toLowerCase() === code.toLowerCase() ||
-            p.barcode?.toLowerCase() === code.toLowerCase()),
-      );
+      const lc = code.toLowerCase();
+      const matches: VariantRow[] = [];
+      for (const p of products ?? []) {
+        if (!p.isActive) continue;
+        for (const v of p.variants) {
+          if (!v.isActive) continue;
+          if (
+            v.sku?.toLowerCase() === lc ||
+            v.barcode?.toLowerCase() === lc ||
+            p.name.toLowerCase().includes(lc) ||
+            v.variantName.toLowerCase().includes(lc)
+          )
+            matches.push(v);
+        }
+      }
       if (matches.length === 1) {
-        addToCart(matches[0]);
+        const v = matches[0];
+        addToCart(v, { name: v.unit, factor: 1 });
         setQuery("");
       } else if (matches.length === 0) {
         setScanError(`Produk "${code}" tidak ditemukan`);
@@ -91,11 +120,11 @@ export function KasirPage() {
     }
   }
 
-  function setQty(productId: string, qty: number) {
+  function setQty(key: string, qty: number) {
     setLines((prev) =>
       qty <= 0
-        ? prev.filter((l) => l.productId !== productId)
-        : prev.map((l) => (l.productId === productId ? { ...l, qty } : l)),
+        ? prev.filter((l) => lineKey(l.variantId, l.unitName) !== key)
+        : prev.map((l) => (lineKey(l.variantId, l.unitName) === key ? { ...l, qty } : l)),
     );
   }
 
@@ -259,8 +288,10 @@ export function KasirPage() {
               </div>
             ) : (
               <ul className="divide-y divide-line">
-                {lines.map((l) => (
-                  <li key={l.productId} className="flex items-center gap-2 px-4 py-3">
+                {lines.map((l) => {
+                  const key = lineKey(l.variantId, l.unitName);
+                  return (
+                  <li key={key} className="flex items-center gap-2 px-4 py-3">
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">{l.name}</p>
                       <p className="text-xs text-ink-muted tabular-nums">
@@ -271,29 +302,30 @@ export function KasirPage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-1">
-                      <QtyBtn onClick={() => setQty(l.productId, l.qty - 1)} label="Kurangi">
+                      <QtyBtn onClick={() => setQty(key, l.qty - 1)} label="Kurangi">
                         −
                       </QtyBtn>
                       <input
                         value={l.qty}
-                        onChange={(e) => setQty(l.productId, parseInt(e.target.value) || 0)}
+                        onChange={(e) => setQty(key, parseInt(e.target.value) || 0)}
                         inputMode="numeric"
                         aria-label={`Jumlah ${l.name}`}
                         className="h-9 w-11 rounded-lg border border-line bg-subtle text-center text-sm tabular-nums text-ink outline-none focus:border-brand-500 focus:bg-card"
                       />
-                      <QtyBtn onClick={() => setQty(l.productId, l.qty + 1)} label="Tambah">
+                      <QtyBtn onClick={() => setQty(key, l.qty + 1)} label="Tambah">
                         +
                       </QtyBtn>
                     </div>
                     <button
-                      onClick={() => setQty(l.productId, 0)}
+                      onClick={() => setQty(key, 0)}
                       aria-label={`Hapus ${l.name}`}
                       className="rounded-lg p-1.5 text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
                     >
                       <TrashIcon />
                     </button>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </div>

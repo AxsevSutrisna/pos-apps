@@ -16,6 +16,8 @@ const NAV: NavItem[] = [
   { to: "/", label: "Beranda", Icon: HomeIcon, end: true },
   { to: "/kasir", label: "Kasir / POS", Icon: CartIcon, permission: "pos.use" },
   { to: "/produk", label: "Produk & Stok", Icon: BoxIcon, permission: "produk.view" },
+  { to: "/stok", label: "Stok & Mutasi", Icon: LayersIcon, permission: "produk.view" },
+  { to: "/pembelian", label: "Pembelian", Icon: TruckIcon, permission: "pembelian.manage" },
   { to: "/laporan", label: "Laporan", Icon: ChartIcon, permission: "laporan.view" },
   { to: "/pengaturan", label: "Pengaturan", Icon: GearIcon, permission: "pengaturan.manage" },
   { to: "/pengguna", label: "Pengguna", Icon: UsersIcon, permission: "users.manage" },
@@ -231,6 +233,25 @@ function BoxIcon({ className }: { className?: string }) {
     <IconBase className={className}>
       <path d="M21 8 12 3 3 8v8l9 5 9-5V8Z" />
       <path d="M3 8l9 5 9-5M12 13v8" />
+    </IconBase>
+  );
+}
+function LayersIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="m12 2 9 5-9 5-9-5 9-5Z" />
+      <path d="m3 12 9 5 9-5" />
+      <path d="m3 17 9 5 9-5" />
+    </IconBase>
+  );
+}
+function TruckIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M1 3h13v13H1z" />
+      <path d="M14 8h4l3 3v5h-7" />
+      <circle cx="6" cy="18" r="1.6" />
+      <circle cx="18" cy="18" r="1.6" />
     </IconBase>
   );
 }

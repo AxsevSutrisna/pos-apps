@@ -7,13 +7,16 @@ import type {
   PayMethod,
   Permission,
   PrinterConfig,
-  Product,
-  ProductRow,
+  ProductWithVariants,
+  PurchaseRow,
   Role,
   Sale,
   SalesReport,
+  StockLedgerRow,
   StoreInfo,
+  Supplier,
   User,
+  VariantRow,
 } from "@/domain/types";
 
 export interface NewProductInput {
@@ -27,9 +30,46 @@ export interface NewProductInput {
   openingStock?: number;
 }
 
+/** Varian baru di bawah sebuah produk. */
+export interface NewVariantInput {
+  name: string;
+  sku?: string;
+  barcode?: string;
+  costPrice: number;
+  sellPrice: number;
+  openingStock?: number;
+}
+
+/** Perubahan varian (field yang di-undefined tidak diubah). */
+export interface UpdateVariantInput {
+  id: string;
+  name?: string;
+  sku?: string | null;
+  barcode?: string | null;
+  costPrice?: number;
+  sellPrice?: number;
+  isActive?: boolean;
+}
+
 export interface PaymentInput {
   method: PayMethod;
   amount: number;
+}
+
+/** Satu baris penerimaan barang (dalam satuan beli yang dipilih). */
+export interface PurchaseLineInput {
+  variantId: string;
+  qty: number; // dalam satuan beli
+  unitName: string;
+  unitFactor: number; // satuan dasar per 1 satuan beli
+  unitCost: number; // harga beli per satuan beli
+}
+
+export interface CreatePurchaseInput {
+  supplierId?: string | null;
+  note?: string;
+  userId?: string;
+  items: PurchaseLineInput[];
 }
 
 export interface CreateSaleInput {
@@ -77,11 +117,25 @@ export interface UpdateUserInput {
 }
 
 export interface Repo {
-  findProductByCode(code: string): Promise<Product | null>;
-  listProductsWithStock(): Promise<ProductRow[]>;
   createProduct(input: NewProductInput): Promise<string>;
-  adjustStock(productId: string, delta: number, note?: string): Promise<void>;
+  // --- Varian (fondasi P1 multi-varian) ---
+  listCatalog(): Promise<ProductWithVariants[]>;
+  findVariantByCode(code: string): Promise<VariantRow | null>;
+  createVariant(productId: string, input: NewVariantInput): Promise<string>;
+  updateVariant(input: UpdateVariantInput): Promise<void>;
+  deleteVariant(id: string): Promise<void>;
+  adjustVariantStock(variantId: string, delta: number, note?: string): Promise<void>;
+  listStockLedger(limit?: number): Promise<StockLedgerRow[]>;
+  // Satuan transaksi (konversi): dasar + alternatif per produk.
+  addProductUnit(productId: string, input: { name: string; factor: number }): Promise<string>;
+  deleteProductUnit(id: string): Promise<void>;
   createSale(input: CreateSaleInput): Promise<SaleWithItems>;
+  // --- Pembelian (P2) ---
+  listSuppliers(): Promise<Supplier[]>;
+  createSupplier(input: { name: string; phone?: string; address?: string }): Promise<string>;
+  createPurchase(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }>;
+  listPurchases(limit?: number): Promise<PurchaseRow[]>;
+  purchasesTotal(fromISO: string, toISO: string): Promise<number>;
   getStore(): Promise<StoreInfo>;
   setStore(info: StoreInfo): Promise<void>;
   getPrinterConfig(): Promise<PrinterConfig | null>;

@@ -43,10 +43,47 @@ export interface Product {
   isActive: boolean;
 }
 
+/**
+ * Varian/SKU — unit yang sebenarnya dijual & berstok. Setiap Product punya ≥1
+ * varian; produk "tanpa varian" tetap memiliki satu varian default. SaleItem &
+ * StockMovement mereferensi variantId (fondasi P1 inventory mini-ERP).
+ */
+export interface ProductVariant {
+  id: string;
+  productId: string;
+  name: string; // mis. "Default", "Merah / L"
+  sku: string | null;
+  costPrice: number;
+  sellPrice: number;
+  taxRate: number;
+  isActive: boolean;
+}
+
+/** Gudang/lokasi stok. Untuk sekarang 1 gudang default; movement mereferensi warehouseId. */
+export interface Warehouse {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  isActive: boolean;
+}
+
+/**
+ * Satuan transaksi sebuah produk. `factor` = berapa satuan DASAR untuk 1 satuan
+ * ini (satuan dasar punya factor 1 & isBase=true). Stok selalu disimpan dalam
+ * satuan dasar; jual/beli boleh pakai satuan alternatif (mis. 1 karton = 24 pcs).
+ */
+export interface ProductUnit {
+  id: string;
+  name: string;
+  factor: number; // satuan dasar per 1 satuan ini
+  isBase: boolean;
+}
+
 export interface Barcode {
   id: string;
   code: string;
   productId: string;
+  variantId: string; // barcode milik varian (fondasi P1)
 }
 
 export type StockMovementType =
@@ -59,11 +96,26 @@ export type StockMovementType =
 export interface StockMovement {
   id: string;
   productId: string;
+  variantId: string; // varian yang bergerak (fondasi P1)
+  warehouseId: string; // gudang tempat pergerakan (fondasi P1)
   type: StockMovementType;
   qty: number; // + masuk, - keluar
   ref: string | null;
   at: string; // ISO
   userId: string | null;
+}
+
+/** Satu baris riwayat mutasi stok (untuk halaman Stok). qty dalam satuan dasar. */
+export interface StockLedgerRow {
+  id: string;
+  at: string; // ISO
+  productName: string;
+  variantName: string;
+  unitName: string; // satuan dasar produk
+  type: StockMovementType;
+  qty: number; // + masuk, - keluar (satuan dasar)
+  ref: string | null;
+  userName: string | null;
 }
 
 export type PayMethod = "CASH" | "QRIS" | "CARD";
@@ -72,9 +124,13 @@ export interface SaleItem {
   id: string;
   saleId: string;
   productId: string;
+  variantId: string; // varian yang terjual (fondasi P1)
   name: string;
-  qty: number;
-  price: number;
+  qty: number; // jumlah dalam SATUAN TERJUAL
+  price: number; // harga per satuan terjual (= harga dasar × unitFactor)
+  cost: number; // HPP per satuan terjual (snapshot; = HPP dasar × unitFactor)
+  unitName: string; // nama satuan terjual (mis. "pcs", "karton")
+  unitFactor: number; // satuan dasar per 1 satuan terjual (snapshot)
   discount: number;
   lineTotal: number;
 }
@@ -104,19 +160,50 @@ export interface Sale {
   note: string | null;
 }
 
-/** Produk dengan stok terhitung (untuk layar Produk & Stok). */
-export interface ProductRow {
-  id: string;
-  name: string;
+/** Satu varian siap-jual dengan stok terhitung (POS & daftar varian). */
+export interface VariantRow {
+  id: string; // variantId
+  productId: string;
+  productName: string;
+  variantName: string; // "Default" atau mis. "Merah / L"
   sku: string | null;
-  unit: string;
+  barcode: string | null;
+  unit: string; // satuan dari produk induk
   categoryName: string | null;
   costPrice: number;
   sellPrice: number;
   taxRate: number;
   isActive: boolean;
-  barcode: string | null;
   stock: number;
+}
+
+/** Produk beserta daftar variannya (halaman Produk — tampilan ter-grup). */
+export interface ProductWithVariants {
+  id: string;
+  name: string;
+  categoryName: string | null;
+  unit: string; // nama satuan dasar
+  isActive: boolean;
+  variants: VariantRow[];
+  units: ProductUnit[]; // satuan yang bisa dipakai (dasar + alternatif)
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  isActive: boolean;
+}
+
+/** Baris ringkas daftar pembelian (halaman Pembelian). */
+export interface PurchaseRow {
+  id: string;
+  number: string;
+  at: string; // ISO
+  supplierName: string | null;
+  total: number; // pengeluaran riil (Rupiah)
+  itemCount: number; // jumlah baris
 }
 
 export interface StoreInfo {
