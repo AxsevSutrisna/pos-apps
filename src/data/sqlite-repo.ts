@@ -22,6 +22,7 @@ import { hashPin, verifyPin } from "@/services/pin";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
+  AdjustmentRow,
   Barcode,
   Category,
   CustomerGroup,
@@ -684,7 +685,7 @@ export async function createSqliteRepo(): Promise<Repo> {
       await db.execute("DELETE FROM Barcode WHERE id = $1", [id]);
     },
 
-    async adjustVariantStock(variantId, delta, note): Promise<void> {
+    async adjustVariantStock(variantId, delta, note, reason): Promise<void> {
       const d = Math.round(delta);
       if (!Number.isFinite(d) || d === 0)
         throw new Error("Jumlah penyesuaian tidak boleh nol");
@@ -693,9 +694,27 @@ export async function createSqliteRepo(): Promise<Repo> {
         [variantId],
       );
       if (!rows[0]) throw new Error("Varian tidak ditemukan");
+      const rsn = reason?.trim() || null;
+      const ref = note?.trim() || rsn || "Penyesuaian manual";
       await db.execute(
-        "INSERT INTO StockMovement (id, productId, variantId, warehouseId, type, qty, ref, at) VALUES ($1, $2, $3, $4, 'ADJUSTMENT', $5, $6, $7)",
-        [uid(), rows[0].productId, variantId, DEFAULT_WAREHOUSE_ID, d, note?.trim() || "Penyesuaian manual", nowIso()],
+        "INSERT INTO StockMovement (id, productId, variantId, warehouseId, type, qty, ref, reason, at) VALUES ($1, $2, $3, $4, 'ADJUSTMENT', $5, $6, $7, $8)",
+        [uid(), rows[0].productId, variantId, DEFAULT_WAREHOUSE_ID, d, ref, rsn, nowIso()],
+      );
+    },
+
+    async listAdjustments(limit = 500): Promise<AdjustmentRow[]> {
+      return db.select<AdjustmentRow[]>(
+        `SELECT m.id, m.at, m.reason, m.qty,
+                p.name AS productName, p.unit AS unit,
+                COALESCE(v.name, '—') AS variantName,
+                COALESCE(v.costPrice, 0) AS costPrice
+         FROM StockMovement m
+         JOIN Product p ON p.id = m.productId
+         LEFT JOIN ProductVariant v ON v.id = m.variantId
+         WHERE m.type = 'ADJUSTMENT'
+         ORDER BY m.at DESC
+         LIMIT $1`,
+        [Math.max(1, Math.round(limit))],
       );
     },
 
@@ -715,6 +734,26 @@ export async function createSqliteRepo(): Promise<Repo> {
          ORDER BY m.at DESC, m.rowid DESC
          LIMIT $1`,
         [Math.max(1, Math.round(limit))],
+      );
+    },
+
+    async listProductLedger(productId: string, limit = 100): Promise<StockLedgerRow[]> {
+      return db.select<StockLedgerRow[]>(
+        `SELECT m.id, m.at, m.type, m.qty, m.ref,
+                p.name AS productName,
+                COALESCE(v.name, '—') AS variantName,
+                p.unit AS unitName,
+                w.name AS warehouseName,
+                u.name AS userName
+         FROM StockMovement m
+         JOIN Product p ON p.id = m.productId
+         LEFT JOIN ProductVariant v ON v.id = m.variantId
+         LEFT JOIN Warehouse w ON w.id = m.warehouseId
+         LEFT JOIN User u ON u.id = m.userId
+         WHERE m.productId = $1
+         ORDER BY m.at DESC, m.rowid DESC
+         LIMIT $2`,
+        [productId, Math.max(1, Math.round(limit))],
       );
     },
 

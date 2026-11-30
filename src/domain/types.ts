@@ -119,8 +119,21 @@ export interface StockMovement {
   type: StockMovementType;
   qty: number; // + masuk, - keluar
   ref: string | null;
+  reason?: string | null; // alasan penyesuaian (rusak/hilang/kadaluarsa/…)
   at: string; // ISO
   userId: string | null;
+}
+
+/** Satu baris penyesuaian stok manual (untuk laporan susut). */
+export interface AdjustmentRow {
+  id: string;
+  at: string;
+  productName: string;
+  variantName: string;
+  unit: string;
+  reason: string | null;
+  qty: number; // ± satuan dasar
+  costPrice: number; // HPP terkini (untuk estimasi nilai)
 }
 
 /** Baris ringkas riwayat sesi stok opname. */

@@ -4,6 +4,7 @@
 
 import type { CartLine } from "@/domain/cart";
 import type {
+  AdjustmentRow,
   Barcode,
   Category,
   CustomerGroup,
@@ -204,8 +205,12 @@ export interface Repo {
   listVariantBarcodes(variantId: string): Promise<Barcode[]>;
   addVariantBarcode(variantId: string, code: string): Promise<string>;
   removeVariantBarcode(id: string): Promise<void>;
-  adjustVariantStock(variantId: string, delta: number, note?: string): Promise<void>;
+  adjustVariantStock(variantId: string, delta: number, note?: string, reason?: string): Promise<void>;
   listStockLedger(limit?: number): Promise<StockLedgerRow[]>;
+  /** Riwayat mutasi stok satu produk (untuk panel detail). */
+  listProductLedger(productId: string, limit?: number): Promise<StockLedgerRow[]>;
+  /** Penyesuaian manual (ADJUSTMENT) untuk laporan susut. */
+  listAdjustments(limit?: number): Promise<AdjustmentRow[]>;
   // Stok opname (hitung fisik → posting selisih)
   postOpname(input: PostOpnameInput): Promise<{ id: string; number: string; changed: number }>;
   listOpnames(limit?: number): Promise<StockOpnameRow[]>;

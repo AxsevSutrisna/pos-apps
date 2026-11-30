@@ -88,6 +88,12 @@ pub fn run() {
             sql: include_str!("../migrations/0013_variant_minstock_archive.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 14,
+            description: "movement_reason",
+            sql: include_str!("../migrations/0014_movement_reason.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()

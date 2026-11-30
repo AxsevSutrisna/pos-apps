@@ -37,6 +37,7 @@ const NAV: NavNode[] = [
       { to: "/reorder", label: "Perlu Dipesan", Icon: AlertIcon, permission: "produk.view" },
       { to: "/opname", label: "Stok Opname", Icon: ClipboardIcon, permission: "produk.manage" },
       { to: "/transfer", label: "Transfer Gudang", Icon: SwapIcon, permission: "produk.manage" },
+      { to: "/susut", label: "Penyesuaian & Susut", Icon: TrendingDownIcon, permission: "produk.manage" },
       { to: "/pembelian", label: "Pembelian", Icon: TruckIcon, permission: "pembelian.manage" },
     ],
   },
@@ -504,6 +505,14 @@ function AlertIcon({ className }: { className?: string }) {
     <IconBase className={className}>
       <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
       <path d="M12 9v4M12 17h.01" />
+    </IconBase>
+  );
+}
+function TrendingDownIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="m3 7 7 7 4-4 7 7" />
+      <path d="M21 17v-5h-5" />
     </IconBase>
   );
 }

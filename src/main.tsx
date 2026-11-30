@@ -13,6 +13,7 @@ import { ProdukPage } from "@/features/produk/ProdukPage";
 import { StokPage } from "@/features/stok/StokPage";
 import { ReorderPage } from "@/features/reorder/ReorderPage";
 import { OpnamePage } from "@/features/opname/OpnamePage";
+import { SusutPage } from "@/features/susut/SusutPage";
 import { TransferPage } from "@/features/transfer/TransferPage";
 import { PembelianPage } from "@/features/pembelian/PembelianPage";
 import { PengaturanPage } from "@/features/pengaturan/PengaturanPage";
@@ -78,6 +79,14 @@ const router = createHashRouter([
         element: (
           <Protected permission="produk.manage">
             <TransferPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/susut",
+        element: (
+          <Protected permission="produk.manage">
+            <SusutPage />
           </Protected>
         ),
       },

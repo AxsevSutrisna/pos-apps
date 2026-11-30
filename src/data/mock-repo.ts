@@ -16,6 +16,7 @@ import { buildSalesReport } from "@/domain/report";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
+  AdjustmentRow,
   Barcode,
   Category,
   CustomerGroup,
@@ -944,12 +945,13 @@ export function createMockRepo(): Repo {
       db.barcodes = db.barcodes.filter((b) => b.id !== id);
     },
 
-    async adjustVariantStock(variantId, delta, note): Promise<void> {
+    async adjustVariantStock(variantId, delta, note, reason): Promise<void> {
       const d = Math.round(delta);
       if (!Number.isFinite(d) || d === 0)
         throw new Error("Jumlah penyesuaian tidak boleh nol");
       const v = db.variants.find((x) => x.id === variantId);
       if (!v) throw new Error("Varian tidak ditemukan");
+      const rsn = reason?.trim() || null;
       db.movements.push({
         id: uid(),
         productId: v.productId,
@@ -957,14 +959,61 @@ export function createMockRepo(): Repo {
         warehouseId: DEFAULT_WAREHOUSE_ID,
         type: "ADJUSTMENT",
         qty: d,
-        ref: note?.trim() || "Penyesuaian manual",
+        ref: note?.trim() || rsn || "Penyesuaian manual",
+        reason: rsn,
         at: new Date().toISOString(),
         userId: null,
       });
     },
 
+    async listAdjustments(limit = 500): Promise<AdjustmentRow[]> {
+      return [...db.movements]
+        .filter((m) => m.type === "ADJUSTMENT")
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((m) => {
+          const p = db.products.find((x) => x.id === m.productId);
+          const v = db.variants.find((x) => x.id === m.variantId);
+          return {
+            id: m.id,
+            at: m.at,
+            productName: p?.name ?? "—",
+            variantName: v?.name ?? "—",
+            unit: p?.unit ?? "pcs",
+            reason: m.reason ?? null,
+            qty: m.qty,
+            costPrice: v?.costPrice ?? 0,
+          };
+        });
+    },
+
     async listStockLedger(limit = 200): Promise<StockLedgerRow[]> {
       return [...db.movements]
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((m) => {
+          const p = db.products.find((x) => x.id === m.productId);
+          const v = db.variants.find((x) => x.id === m.variantId);
+          const u = db.users.find((x) => x.id === m.userId);
+          const w = db.warehouses.find((x) => x.id === m.warehouseId);
+          return {
+            id: m.id,
+            at: m.at,
+            type: m.type,
+            qty: m.qty,
+            ref: m.ref,
+            productName: p?.name ?? "—",
+            variantName: v?.name ?? "—",
+            unitName: p?.unit ?? "pcs",
+            warehouseName: w?.name ?? null,
+            userName: u?.name ?? null,
+          };
+        });
+    },
+
+    async listProductLedger(productId: string, limit = 100): Promise<StockLedgerRow[]> {
+      return [...db.movements]
+        .filter((m) => m.productId === productId)
         .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
         .slice(0, Math.max(1, Math.round(limit)))
         .map((m) => {

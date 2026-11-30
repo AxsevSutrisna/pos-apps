@@ -9,6 +9,7 @@ import type {
   CustomerGroup,
   ProductUnit,
   ProductWithVariants,
+  StockLedgerRow,
   VariantRow,
 } from "@/domain/types";
 import { useAuth } from "@/app/auth";
@@ -16,6 +17,17 @@ import { downloadText, toCSV } from "@/domain/csv";
 import { Field, Input, Modal, ModalFooter, Pagination, StockBadge } from "@/components";
 import { ProductImportDialog } from "./ProductImportDialog";
 import { ProductForm } from "./ProductForm";
+import { LabelPrintView } from "./LabelPrintView";
+
+/** Alasan baku penyesuaian stok (untuk pelacakan susut). */
+const ADJUST_REASONS = [
+  "Penyesuaian umum",
+  "Barang rusak",
+  "Hilang / selisih",
+  "Kadaluarsa",
+  "Terpakai internal",
+  "Koreksi tambah",
+];
 
 export function ProdukPage() {
   const { can } = useAuth();
@@ -38,6 +50,7 @@ export function ProdukPage() {
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState(false);
+  const [printingLabels, setPrintingLabels] = useState(false);
   const [editProductFor, setEditProductFor] = useState<ProductWithVariants | null>(null);
   const [showGroups, setShowGroups] = useState(false);
   const [showCategories, setShowCategories] = useState(false);
@@ -48,6 +61,7 @@ export function ProdukPage() {
   } | null>(null);
   const [adjustFor, setAdjustFor] = useState<VariantRow | null>(null);
   const [barcodeFor, setBarcodeFor] = useState<VariantRow | null>(null);
+  const [detailFor, setDetailFor] = useState<ProductWithVariants | null>(null);
   const [deleteFor, setDeleteFor] = useState<VariantRow | null>(null);
   const [unitsFor, setUnitsFor] = useState<ProductWithVariants | null>(null);
   const [priceFor, setPriceFor] = useState<{ product: ProductWithVariants; variant: VariantRow } | null>(null);
@@ -159,6 +173,11 @@ export function ProdukPage() {
     );
   }
 
+  // Cetak label (halaman penuh agar area cetak bersih).
+  if (printingLabels) {
+    return <LabelPrintView products={products} onClose={() => setPrintingLabels(false)} />;
+  }
+
   return (
     <div className="min-h-full">
       <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
@@ -219,6 +238,15 @@ export function ProdukPage() {
                 className="shrink-0 rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
               >
                 Impor
+              </button>
+              <button
+                onClick={() => {
+                  setPrintingLabels(true);
+                  setError(null);
+                }}
+                className="shrink-0 rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
+              >
+                Label
               </button>
               <button
                 onClick={() => {
@@ -287,6 +315,10 @@ export function ProdukPage() {
                       totalStock={totalStock}
                       canManage={canManage}
                       onToggle={() => toggle(p.id)}
+                      onDetail={() => {
+                        setDetailFor(p);
+                        setError(null);
+                      }}
                       onEditProduct={() => {
                         setEditProductFor(p);
                         setError(null);
@@ -437,6 +469,10 @@ export function ProdukPage() {
         <ProductImportDialog onClose={() => setShowImport(false)} onDone={reload} />
       )}
 
+      {detailFor && (
+        <ProductDetailDialog product={detailFor} onClose={() => setDetailFor(null)} />
+      )}
+
       {error && (
         <p className="fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-lg">
           {error}
@@ -454,6 +490,7 @@ function ProductRows({
   totalStock,
   canManage,
   onToggle,
+  onDetail,
   onEditProduct,
   onAddVariant,
   onManageUnits,
@@ -468,6 +505,7 @@ function ProductRows({
   totalStock: number;
   canManage: boolean;
   onToggle: () => void;
+  onDetail: () => void;
   onEditProduct: () => void;
   onAddVariant: () => void;
   onManageUnits: () => void;
@@ -512,42 +550,51 @@ function ProductRows({
           <StockBadge qty={totalStock} unit={product.unit} />
         </td>
         <td className="px-4 py-3 text-right">
-          {canManage ? (
-            <div className="flex justify-end gap-1.5">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEditProduct();
-                }}
-                className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
-              >
-                Ubah
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onManageUnits();
-                }}
-                className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
-              >
-                Satuan
-                {product.units.length > 1 && (
-                  <span className="ml-1 tabular-nums text-ink-faint">({product.units.length})</span>
-                )}
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAddVariant();
-                }}
-                className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
-              >
-                + Varian
-              </button>
-            </div>
-          ) : (
-            <span className="text-xs text-ink-faint">—</span>
-          )}
+          <div className="flex justify-end gap-1.5">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onDetail();
+              }}
+              className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
+            >
+              Detail
+            </button>
+            {canManage && (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditProduct();
+                  }}
+                  className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
+                >
+                  Ubah
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onManageUnits();
+                  }}
+                  className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
+                >
+                  Satuan
+                  {product.units.length > 1 && (
+                    <span className="ml-1 tabular-nums text-ink-faint">({product.units.length})</span>
+                  )}
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAddVariant();
+                  }}
+                  className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
+                >
+                  + Varian
+                </button>
+              </>
+            )}
+          </div>
         </td>
       </tr>
 
@@ -800,6 +847,7 @@ function AdjustStockDialog({
 }) {
   const [pending, setPending] = useState(false);
   const [target, setTarget] = useState(String(variant.stock));
+  const [reason, setReason] = useState(ADJUST_REASONS[0]);
   const [note, setNote] = useState("");
 
   const delta = (Number(target) || 0) - variant.stock;
@@ -814,7 +862,7 @@ function AdjustStockDialog({
     setPending(true);
     try {
       const repo = await getRepo();
-      await repo.adjustVariantStock(variant.id, delta, note || "Opname");
+      await repo.adjustVariantStock(variant.id, delta, note || undefined, reason);
       onSaved();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Gagal menyesuaikan stok");
@@ -848,11 +896,213 @@ function AdjustStockDialog({
             {delta} {variant.unit}
           </p>
         )}
+        <Field label="Alasan">
+          <select
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+          >
+            {ADJUST_REASONS.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </Field>
         <Field label="Catatan (opsional)">
-          <Input value={note} onChange={setNote} placeholder="mis. hasil opname bulanan" />
+          <Input value={note} onChange={setNote} placeholder="mis. rusak saat bongkar muat" />
         </Field>
       </div>
     </Modal>
+  );
+}
+
+// ---- Dialog: detail produk (drill-down) ----
+
+const MOVE_LABEL: Record<string, string> = {
+  SALE: "Penjualan",
+  PURCHASE: "Pembelian",
+  ADJUSTMENT: "Penyesuaian",
+  RETURN: "Retur",
+  OPNAME: "Opname / Awal",
+  TRANSFER: "Transfer",
+};
+
+function fmtMoveAt(iso: string): string {
+  return new Date(iso).toLocaleString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function ProductDetailDialog({
+  product,
+  onClose,
+}: {
+  product: ProductWithVariants;
+  onClose: () => void;
+}) {
+  const [ledger, setLedger] = useState<StockLedgerRow[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    getRepo()
+      .then((r) => r.listProductLedger(product.id, 100))
+      .then((rows) => {
+        if (alive) {
+          setLedger(rows);
+          setLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [product.id]);
+
+  const totalStock = product.variants.reduce((s, v) => s + v.stock, 0);
+  const modal = product.variants.reduce((s, v) => s + v.costPrice * Math.max(0, v.stock), 0);
+  const low = product.variants.filter((v) => v.isActive && v.stock <= v.minStock).length;
+
+  return (
+    <Modal
+      title={product.name}
+      subtitle={`${product.categoryName ?? "Tanpa kategori"} · ${product.unit}${
+        product.isActive ? "" : " · nonaktif"
+      }`}
+      onClose={onClose}
+      size="lg"
+      footer={
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex-1 rounded-xl border border-line py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+        >
+          Tutup
+        </button>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-3 gap-3">
+          <Stat label="Total stok" value={`${totalStock} ${product.unit}`} />
+          <Stat label="Nilai modal" value={formatRupiah(modal)} />
+          <Stat
+            label="Varian"
+            value={`${product.variants.length}${low ? ` · ${low} menipis` : ""}`}
+          />
+        </div>
+
+        <div>
+          <h3 className="mb-2 text-sm font-bold uppercase tracking-wide text-ink-muted">Varian</h3>
+          <div className="overflow-x-auto rounded-xl border border-line">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                  <th className="px-3 py-2 font-semibold">Varian</th>
+                  <th className="px-3 py-2 text-right font-semibold">Stok</th>
+                  <th className="px-3 py-2 text-right font-semibold">HPP</th>
+                  <th className="px-3 py-2 text-right font-semibold">Jual</th>
+                  <th className="px-3 py-2 text-right font-semibold">Margin</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {product.variants.map((v) => {
+                  const margin = v.sellPrice > 0 ? ((v.sellPrice - v.costPrice) / v.sellPrice) * 100 : 0;
+                  return (
+                    <tr key={v.id}>
+                      <td className="px-3 py-2 font-medium">
+                        {v.variantName}
+                        {!v.isActive && (
+                          <span className="ml-1.5 text-[10px] font-semibold uppercase text-ink-faint">
+                            (nonaktif)
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <StockBadge qty={v.stock} unit={product.unit} min={v.minStock} />
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-ink-muted">
+                        {formatRupiah(v.costPrice)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">{formatRupiah(v.sellPrice)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-ink-muted">
+                        {Math.round(margin)}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div>
+          <h3 className="mb-2 text-sm font-bold uppercase tracking-wide text-ink-muted">
+            Riwayat mutasi (100 terakhir)
+          </h3>
+          <div className="max-h-[38vh] overflow-auto rounded-xl border border-line">
+            <table className="w-full min-w-[480px] text-sm">
+              <thead className="sticky top-0 z-10 bg-card">
+                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                  <th className="px-3 py-2 font-semibold">Waktu</th>
+                  <th className="px-3 py-2 font-semibold">Varian</th>
+                  <th className="px-3 py-2 font-semibold">Jenis</th>
+                  <th className="px-3 py-2 text-right font-semibold">Mutasi</th>
+                  <th className="px-3 py-2 font-semibold">Ref</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {loading ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-8 text-center text-ink-faint">
+                      Memuat…
+                    </td>
+                  </tr>
+                ) : ledger.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-8 text-center text-ink-faint">
+                      Belum ada pergerakan stok.
+                    </td>
+                  </tr>
+                ) : (
+                  ledger.map((m) => (
+                    <tr key={m.id}>
+                      <td className="whitespace-nowrap px-3 py-1.5 text-ink-muted tabular-nums">
+                        {fmtMoveAt(m.at)}
+                      </td>
+                      <td className="px-3 py-1.5">
+                        {m.variantName && m.variantName !== "—" ? m.variantName : "—"}
+                      </td>
+                      <td className="px-3 py-1.5 text-ink-muted">{MOVE_LABEL[m.type] ?? m.type}</td>
+                      <td
+                        className={`px-3 py-1.5 text-right font-semibold tabular-nums ${
+                          m.qty < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"
+                        }`}
+                      >
+                        {m.qty > 0 ? "+" : ""}
+                        {m.qty}
+                      </td>
+                      <td className="px-3 py-1.5 text-ink-faint">{m.ref ?? "—"}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-xl border border-line bg-subtle/40 p-3">
+      <p className="text-xs font-medium text-ink-muted">{label}</p>
+      <p className="mt-0.5 text-base font-bold tabular-nums">{value}</p>
+    </div>
   );
 }
 
