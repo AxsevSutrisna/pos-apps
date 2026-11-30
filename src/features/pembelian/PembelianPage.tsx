@@ -3,7 +3,13 @@ import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useAuth } from "@/app/auth";
 import { formatRupiah } from "@/domain/format";
-import type { ProductUnit, ProductWithVariants, Supplier } from "@/domain/types";
+import type {
+  ProductUnit,
+  ProductWithVariants,
+  PurchaseOrderDetail,
+  PurchaseOrderStatus,
+  Supplier,
+} from "@/domain/types";
 import { Field, Input } from "@/components";
 
 function fmtAt(iso: string): string {
@@ -16,33 +22,139 @@ function fmtAt(iso: string): string {
   });
 }
 
+const PO_STATUS: Record<PurchaseOrderStatus, { label: string; tone: string }> = {
+  OPEN: { label: "Terbuka", tone: "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300" },
+  RECEIVED: { label: "Diterima", tone: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" },
+  CANCELLED: { label: "Dibatalkan", tone: "bg-subtle text-ink-muted" },
+};
+
+type FormInitial = {
+  supplierId: string | null;
+  note: string;
+  poId?: string;
+  poNumber?: string;
+  lines: ReceiptLine[];
+};
+
+type View =
+  | { mode: "list" }
+  | { mode: "po" }
+  | { mode: "receipt"; initial?: FormInitial }
+  | { mode: "return" };
+
 export function PembelianPage() {
   const { user } = useAuth();
   const { data, loading, reload } = useAsyncData(async () => {
     const r = await getRepo();
-    const [purchases, catalog, suppliers] = await Promise.all([
+    const [orders, purchases, returns, catalog, suppliers] = await Promise.all([
+      r.listPurchaseOrders(100),
       r.listPurchases(100),
+      r.listPurchaseReturns(100),
       r.listCatalog(),
       r.listSuppliers(),
     ]);
-    return { purchases, catalog, suppliers };
+    return { orders, purchases, returns, catalog, suppliers };
   });
+  const orders = data?.orders ?? [];
   const purchases = data?.purchases ?? [];
+  const returns = data?.returns ?? [];
   const catalog = data?.catalog ?? [];
   const suppliers = data?.suppliers ?? [];
 
-  const [mode, setMode] = useState<"list" | "new">("list");
+  const [tab, setTab] = useState<"po" | "receipts" | "returns">("po");
+  const [view, setView] = useState<View>({ mode: "list" });
   const [error, setError] = useState<string | null>(null);
+  const listRows = tab === "returns" ? returns : purchases;
 
-  if (mode === "new") {
+  // Peta varianId → {units, baseCost, label} dari katalog (untuk prefill PO).
+  const variantMeta = useMemo(() => {
+    const m = new Map<string, { units: ProductUnit[]; baseCost: number; label: string }>();
+    for (const p of catalog) {
+      const units = p.units.length
+        ? p.units
+        : [{ id: "base", name: p.unit, factor: 1, isBase: true }];
+      for (const v of p.variants) {
+        const label =
+          v.variantName && v.variantName !== "Default"
+            ? `${p.name} – ${v.variantName}`
+            : p.name;
+        m.set(v.id, { units, baseCost: v.costPrice, label });
+      }
+    }
+    return m;
+  }, [catalog]);
+
+  async function startReceive(poId: string) {
+    setError(null);
+    try {
+      const repo = await getRepo();
+      const po = await repo.getPurchaseOrder(poId);
+      if (!po) throw new Error("PO tidak ditemukan");
+      setView({ mode: "receipt", initial: buildInitial(po, variantMeta) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal memuat PO");
+    }
+  }
+
+  async function cancelPO(poId: string) {
+    setError(null);
+    try {
+      const repo = await getRepo();
+      await repo.cancelPurchaseOrder(poId);
+      reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal membatalkan PO");
+    }
+  }
+
+  if (view.mode === "po") {
     return (
-      <ReceiptForm
+      <PurchaseForm
+        mode="po"
         catalog={catalog}
         suppliers={suppliers}
         cashierId={user?.id}
-        onCancel={() => setMode("list")}
+        onCancel={() => setView({ mode: "list" })}
         onSaved={() => {
-          setMode("list");
+          setView({ mode: "list" });
+          setTab("po");
+          reload();
+        }}
+        onError={setError}
+        error={error}
+      />
+    );
+  }
+  if (view.mode === "receipt") {
+    return (
+      <PurchaseForm
+        mode="receipt"
+        catalog={catalog}
+        suppliers={suppliers}
+        cashierId={user?.id}
+        initial={view.initial}
+        onCancel={() => setView({ mode: "list" })}
+        onSaved={() => {
+          setView({ mode: "list" });
+          setTab("receipts");
+          reload();
+        }}
+        onError={setError}
+        error={error}
+      />
+    );
+  }
+  if (view.mode === "return") {
+    return (
+      <PurchaseForm
+        mode="return"
+        catalog={catalog}
+        suppliers={suppliers}
+        cashierId={user?.id}
+        onCancel={() => setView({ mode: "list" })}
+        onSaved={() => {
+          setView({ mode: "list" });
+          setTab("returns");
           reload();
         }}
         onError={setError}
@@ -55,65 +167,167 @@ export function PembelianPage() {
     <div className="min-h-full">
       <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
         <h1 className="text-xl font-bold">Pembelian</h1>
-        <p className="text-sm text-ink-muted">Penerimaan barang dari supplier (menambah stok &amp; HPP rata-rata)</p>
+        <p className="text-sm text-ink-muted">Pesanan (PO) &amp; penerimaan barang dari supplier</p>
       </header>
 
       <div className="px-6 py-5">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <p className="text-sm text-ink-muted">{purchases.length} nota pembelian</p>
-          <button
-            onClick={() => {
-              setError(null);
-              setMode("new");
-            }}
-            className="rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
-          >
-            + Terima Barang
-          </button>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex gap-1 rounded-lg bg-subtle p-1">
+            <TabBtn active={tab === "po"} onClick={() => setTab("po")}>
+              Pesanan (PO)
+            </TabBtn>
+            <TabBtn active={tab === "receipts"} onClick={() => setTab("receipts")}>
+              Riwayat Terima
+            </TabBtn>
+            <TabBtn active={tab === "returns"} onClick={() => setTab("returns")}>
+              Retur
+            </TabBtn>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => {
+                setError(null);
+                setView({ mode: "po" });
+              }}
+              className="rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
+            >
+              + Buat PO
+            </button>
+            <button
+              onClick={() => {
+                setError(null);
+                setView({ mode: "return" });
+              }}
+              className="rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-red-500 hover:text-red-600"
+            >
+              + Buat Retur
+            </button>
+            <button
+              onClick={() => {
+                setError(null);
+                setView({ mode: "receipt" });
+              }}
+              className="rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
+            >
+              + Terima Barang
+            </button>
+          </div>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
-          <table className="w-full min-w-[640px] text-sm">
-            <thead>
-              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
-                <th className="px-4 py-3 font-semibold">Nota</th>
-                <th className="px-4 py-3 font-semibold">Waktu</th>
-                <th className="px-4 py-3 font-semibold">Supplier</th>
-                <th className="px-4 py-3 text-right font-semibold">Baris</th>
-                <th className="px-4 py-3 text-right font-semibold">Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {loading ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
-                    Memuat…
-                  </td>
+        {tab === "po" ? (
+          <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                  <th className="px-4 py-3 font-semibold">No. PO</th>
+                  <th className="px-4 py-3 font-semibold">Waktu</th>
+                  <th className="px-4 py-3 font-semibold">Supplier</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 text-right font-semibold">Estimasi</th>
+                  <th className="px-4 py-3 text-right font-semibold">Aksi</th>
                 </tr>
-              ) : purchases.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
-                    Belum ada pembelian. Klik “+ Terima Barang”.
-                  </td>
-                </tr>
-              ) : (
-                purchases.map((p) => (
-                  <tr key={p.id}>
-                    <td className="px-4 py-3 font-medium tabular-nums">{p.number}</td>
-                    <td className="whitespace-nowrap px-4 py-3 text-ink-muted tabular-nums">
-                      {fmtAt(p.at)}
-                    </td>
-                    <td className="px-4 py-3 text-ink-muted">{p.supplierName ?? "—"}</td>
-                    <td className="px-4 py-3 text-right tabular-nums text-ink-muted">{p.itemCount}</td>
-                    <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                      {formatRupiah(p.total)}
+              </thead>
+              <tbody className="divide-y divide-line">
+                {loading ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
+                      Memuat…
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                ) : orders.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
+                      Belum ada PO. Klik “+ Buat PO”.
+                    </td>
+                  </tr>
+                ) : (
+                  orders.map((o) => (
+                    <tr key={o.id}>
+                      <td className="px-4 py-3 font-medium tabular-nums">{o.number}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-ink-muted tabular-nums">
+                        {fmtAt(o.at)}
+                      </td>
+                      <td className="px-4 py-3 text-ink-muted">{o.supplierName ?? "—"}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${PO_STATUS[o.status].tone}`}
+                        >
+                          {PO_STATUS[o.status].label}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                        {formatRupiah(o.total)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {o.status === "OPEN" ? (
+                          <div className="flex justify-end gap-1.5">
+                            <button
+                              onClick={() => startReceive(o.id)}
+                              className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-brand-700"
+                            >
+                              Terima
+                            </button>
+                            <button
+                              onClick={() => cancelPO(o.id)}
+                              className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink-muted transition hover:border-red-500 hover:text-red-600"
+                            >
+                              Batalkan
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-ink-faint">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+            <table className="w-full min-w-[640px] text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                  <th className="px-4 py-3 font-semibold">Nota</th>
+                  <th className="px-4 py-3 font-semibold">Waktu</th>
+                  <th className="px-4 py-3 font-semibold">Supplier</th>
+                  <th className="px-4 py-3 text-right font-semibold">Baris</th>
+                  <th className="px-4 py-3 text-right font-semibold">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {loading ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
+                      Memuat…
+                    </td>
+                  </tr>
+                ) : listRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
+                      {tab === "returns" ? "Belum ada retur." : "Belum ada penerimaan."}
+                    </td>
+                  </tr>
+                ) : (
+                  listRows.map((p) => (
+                    <tr key={p.id}>
+                      <td className="px-4 py-3 font-medium tabular-nums">{p.number}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-ink-muted tabular-nums">
+                        {fmtAt(p.at)}
+                      </td>
+                      <td className="px-4 py-3 text-ink-muted">{p.supplierName ?? "—"}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-ink-muted">{p.itemCount}</td>
+                      <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                        {formatRupiah(p.total)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {error && (
@@ -125,7 +339,28 @@ export function PembelianPage() {
   );
 }
 
-// ---- Form penerimaan barang ----
+function TabBtn({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
+        active ? "bg-card text-ink shadow-card" : "text-ink-muted hover:text-ink"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+// ---- Form pesanan / penerimaan (generik) ----
 
 type PickItem = {
   variantId: string;
@@ -134,6 +369,7 @@ type PickItem = {
   sku: string | null;
   units: ProductUnit[];
   baseCost: number;
+  baseStock: number;
 };
 
 type ReceiptLine = {
@@ -142,6 +378,7 @@ type ReceiptLine = {
   name: string;
   units: ProductUnit[];
   baseCost: number;
+  baseStock?: number;
   unitName: string;
   unitFactor: number;
   qty: string;
@@ -152,23 +389,59 @@ function baseUnits(p: ProductWithVariants): ProductUnit[] {
   return p.units.length ? p.units : [{ id: "base", name: p.unit, factor: 1, isBase: true }];
 }
 
-function ReceiptForm({
+/** Bangun data awal form penerimaan dari sebuah PO. */
+function buildInitial(
+  po: PurchaseOrderDetail,
+  meta: Map<string, { units: ProductUnit[]; baseCost: number; label: string }>,
+): FormInitial {
+  const lines: ReceiptLine[] = po.items.map((it, i) => {
+    const m = meta.get(it.variantId);
+    const units =
+      m?.units ?? [{ id: "base", name: it.unitName, factor: it.unitFactor, isBase: true }];
+    return {
+      key: `${it.variantId}-${i}`,
+      variantId: it.variantId,
+      name: m?.label ?? it.name,
+      units,
+      baseCost: m?.baseCost ?? Math.round(it.unitCost / (it.unitFactor || 1)),
+      unitName: it.unitName,
+      unitFactor: it.unitFactor,
+      qty: String(it.qty),
+      unitCost: String(it.unitCost),
+    };
+  });
+  return {
+    supplierId: po.supplierId,
+    note: po.note ?? "",
+    poId: po.id,
+    poNumber: po.number,
+    lines,
+  };
+}
+
+function PurchaseForm({
+  mode,
   catalog,
   suppliers,
   cashierId,
+  initial,
   onCancel,
   onSaved,
   onError,
   error,
 }: {
+  mode: "po" | "receipt" | "return";
   catalog: ProductWithVariants[];
   suppliers: Supplier[];
   cashierId?: string;
+  initial?: FormInitial;
   onCancel: () => void;
   onSaved: () => void;
   onError: (msg: string | null) => void;
   error: string | null;
 }) {
+  const isPo = mode === "po";
+  const isReturn = mode === "return";
   const picks = useMemo<PickItem[]>(() => {
     const out: PickItem[] = [];
     for (const p of catalog) {
@@ -186,6 +459,7 @@ function ReceiptForm({
           sku: v.sku,
           units: baseUnits(p),
           baseCost: v.costPrice,
+          baseStock: v.stock,
         });
       }
     }
@@ -193,13 +467,13 @@ function ReceiptForm({
   }, [catalog]);
 
   const [supplierList, setSupplierList] = useState<Supplier[]>(suppliers);
-  const [supplierId, setSupplierId] = useState<string>("");
+  const [supplierId, setSupplierId] = useState<string>(initial?.supplierId ?? "");
   const [newSupplier, setNewSupplier] = useState("");
   const [addingSupplier, setAddingSupplier] = useState(false);
 
   const [search, setSearch] = useState("");
-  const [lines, setLines] = useState<ReceiptLine[]>([]);
-  const [note, setNote] = useState("");
+  const [lines, setLines] = useState<ReceiptLine[]>(initial?.lines ?? []);
+  const [note, setNote] = useState(initial?.note ?? "");
   const [pending, setPending] = useState(false);
 
   const matches = useMemo(() => {
@@ -228,6 +502,7 @@ function ReceiptForm({
         name: p.label,
         units: p.units,
         baseCost: p.baseCost,
+        baseStock: p.baseStock,
         unitName: base.name,
         unitFactor: base.factor,
         qty: "1",
@@ -246,12 +521,7 @@ function ReceiptForm({
       prev.map((l) => {
         if (l.key !== key) return l;
         const u = l.units.find((x) => x.name === unitName) ?? l.units[0];
-        return {
-          ...l,
-          unitName: u.name,
-          unitFactor: u.factor,
-          unitCost: String(l.baseCost * u.factor), // default; bisa diubah
-        };
+        return { ...l, unitName: u.name, unitFactor: u.factor, unitCost: String(l.baseCost * u.factor) };
       }),
     );
   }
@@ -288,7 +558,7 @@ function ReceiptForm({
     setPending(true);
     try {
       const repo = await getRepo();
-      await repo.createPurchase({
+      const payload = {
         supplierId: supplierId || null,
         note: note || undefined,
         userId: cashierId,
@@ -299,14 +569,28 @@ function ReceiptForm({
           unitFactor: l.unitFactor,
           unitCost: Number(l.unitCost) || 0,
         })),
-      });
+      };
+      if (isPo) await repo.createPurchaseOrder(payload);
+      else if (isReturn) await repo.createPurchaseReturn(payload);
+      else await repo.createPurchase({ ...payload, purchaseOrderId: initial?.poId ?? null });
       onSaved();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Gagal menyimpan penerimaan");
+      onError(err instanceof Error ? err.message : "Gagal menyimpan");
     } finally {
       setPending(false);
     }
   }
+
+  const title = isPo ? "Buat Pesanan (PO)" : isReturn ? "Retur Pembelian" : "Terima Barang";
+  const subtitle = isPo
+    ? "Pesanan ke supplier — belum menambah stok"
+    : isReturn
+      ? "Barang keluar ke supplier · stok berkurang & HPP dikoreksi"
+      : initial?.poNumber
+        ? `Dari ${initial.poNumber} · stok & HPP akan diperbarui`
+        : "Stok bertambah & HPP diperbarui (rata-rata bergerak)";
+  const submitLabel = isPo ? "Simpan PO" : isReturn ? "Simpan Retur" : "Simpan Penerimaan";
+  const unitCostLabel = isPo ? "Estimasi / satuan" : isReturn ? "Biaya retur / satuan" : "Harga / satuan";
 
   return (
     <div className="min-h-full">
@@ -318,13 +602,12 @@ function ReceiptForm({
           ← Kembali
         </button>
         <div>
-          <h1 className="text-xl font-bold">Terima Barang</h1>
-          <p className="text-sm text-ink-muted">Stok bertambah &amp; HPP diperbarui (rata-rata bergerak)</p>
+          <h1 className="text-xl font-bold">{title}</h1>
+          <p className="text-sm text-ink-muted">{subtitle}</p>
         </div>
       </header>
 
       <div className="mx-auto max-w-4xl px-6 py-5">
-        {/* Supplier */}
         <div className="mb-4 grid gap-3 sm:grid-cols-2">
           <Field label="Supplier (opsional)">
             {addingSupplier ? (
@@ -374,7 +657,6 @@ function ReceiptForm({
           </Field>
         </div>
 
-        {/* Pencarian barang */}
         <div className="relative mb-3">
           <Field label="Tambah barang">
             <Input value={search} onChange={setSearch} placeholder="Cari nama / SKU produk…" />
@@ -390,7 +672,7 @@ function ReceiptForm({
                   >
                     <span className="min-w-0 truncate font-medium">{m.label}</span>
                     <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-                      {m.sku ?? ""} · HPP {formatRupiah(m.baseCost)}
+                      {isReturn ? `stok ${m.baseStock}` : m.sku ?? ""} · HPP {formatRupiah(m.baseCost)}
                     </span>
                   </button>
                 </li>
@@ -399,7 +681,6 @@ function ReceiptForm({
           )}
         </div>
 
-        {/* Baris penerimaan */}
         <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[640px] text-sm">
             <thead>
@@ -407,7 +688,7 @@ function ReceiptForm({
                 <th className="px-3 py-2.5 font-semibold">Barang</th>
                 <th className="px-3 py-2.5 font-semibold">Satuan</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Qty</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Harga / satuan</th>
+                <th className="px-3 py-2.5 text-right font-semibold">{unitCostLabel}</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Subtotal</th>
                 <th className="px-3 py-2.5"></th>
               </tr>
@@ -422,7 +703,14 @@ function ReceiptForm({
               ) : (
                 lines.map((l) => (
                   <tr key={l.key}>
-                    <td className="px-3 py-2 font-medium">{l.name}</td>
+                    <td className="px-3 py-2 font-medium">
+                      {l.name}
+                      {isReturn && (
+                        <span className="block text-xs font-normal text-ink-faint tabular-nums">
+                          stok: {l.baseStock ?? 0}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-2">
                       {l.units.length > 1 ? (
                         <select
@@ -477,10 +765,9 @@ function ReceiptForm({
           </table>
         </div>
 
-        {/* Total + aksi */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-ink-muted">
-            Total pengeluaran:{" "}
+            {isPo ? "Estimasi total:" : isReturn ? "Nilai retur:" : "Total pengeluaran:"}{" "}
             <b className="text-lg tabular-nums text-ink">{formatRupiah(total)}</b>
           </p>
           <div className="flex gap-2">
@@ -495,7 +782,7 @@ function ReceiptForm({
               disabled={pending || lines.length === 0}
               className="rounded-xl bg-brand-600 px-6 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
             >
-              {pending ? "Menyimpan…" : "Simpan Penerimaan"}
+              {pending ? "Menyimpan…" : submitLabel}
             </button>
           </div>
         </div>

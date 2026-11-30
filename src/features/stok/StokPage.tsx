@@ -13,6 +13,7 @@ const TYPE_LABEL: Record<StockMovementType, string> = {
   ADJUSTMENT: "Penyesuaian",
   RETURN: "Retur",
   OPNAME: "Opname / Awal",
+  TRANSFER: "Transfer",
 };
 
 const TYPE_TONE: Record<StockMovementType, string> = {
@@ -21,6 +22,7 @@ const TYPE_TONE: Record<StockMovementType, string> = {
   ADJUSTMENT: "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300",
   RETURN: "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300",
   OPNAME: "bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300",
+  TRANSFER: "bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300",
 };
 
 const TYPES = Object.keys(TYPE_LABEL) as StockMovementType[];
@@ -132,6 +134,7 @@ export function StokPage() {
                 <th className="px-4 py-3 font-semibold">Produk / Varian</th>
                 <th className="px-4 py-3 font-semibold">Jenis</th>
                 <th className="px-4 py-3 text-right font-semibold">Mutasi</th>
+                <th className="px-4 py-3 font-semibold">Gudang</th>
                 <th className="px-4 py-3 font-semibold">Ref</th>
                 <th className="px-4 py-3 font-semibold">Oleh</th>
               </tr>
@@ -139,13 +142,13 @@ export function StokPage() {
             <tbody className="divide-y divide-line">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
+                  <td colSpan={7} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
+                  <td colSpan={7} className="px-4 py-10 text-center text-ink-faint">
                     {ledger.length === 0
                       ? "Belum ada pergerakan stok."
                       : "Tidak ada mutasi cocok dengan filter."}
@@ -178,6 +181,7 @@ export function StokPage() {
                       {m.qty > 0 ? "+" : ""}
                       {m.qty} {m.unitName}
                     </td>
+                    <td className="px-4 py-3 text-ink-muted">{m.warehouseName ?? "—"}</td>
                     <td className="px-4 py-3 text-ink-muted">{m.ref ?? "—"}</td>
                     <td className="px-4 py-3 text-ink-muted">{m.userName ?? "—"}</td>
                   </tr>

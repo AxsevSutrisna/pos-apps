@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { formatRupiah } from "@/domain/format";
+import { resolveUnitPrice } from "@/domain/pricing";
 import type { ProductUnit, ProductWithVariants, VariantRow } from "@/domain/types";
 import { Modal } from "@/components";
 
@@ -38,11 +39,13 @@ export function ProductGrid({
   products,
   loading,
   query,
+  groupId,
   onAdd,
 }: {
   products: ProductWithVariants[];
   loading: boolean;
   query: string;
+  groupId: string;
   onAdd: (v: VariantRow, unit: ProductUnit) => void;
 }) {
   const [category, setCategory] = useState<string>(ALL);
@@ -112,7 +115,7 @@ export function ProductGrid({
         ) : (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(144px,1fr))] gap-3">
             {filtered.map((p) => (
-              <ProductCard key={p.id} product={p} onPick={() => pick(p)} />
+              <ProductCard key={p.id} product={p} groupId={groupId} onPick={() => pick(p)} />
             ))}
           </div>
         )}
@@ -121,6 +124,7 @@ export function ProductGrid({
       {chooser && (
         <ProductChooser
           product={chooser}
+          groupId={groupId}
           onPick={(v, u) => {
             onAdd(v, u);
             setChooser(null);
@@ -161,15 +165,20 @@ function CategoryTab({
 
 function ProductCard({
   product: p,
+  groupId,
   onPick,
 }: {
   product: ProductWithVariants;
+  groupId: string;
   onPick: () => void;
 }) {
   const act = activeVariants(p);
   const totalStock = act.reduce((s, v) => s + v.stock, 0);
   const out = totalStock <= 0;
-  const minPrice = act.length ? Math.min(...act.map((v) => v.sellPrice)) : 0;
+  // Harga tampil = harga satuan dasar pada tingkat harga terpilih.
+  const minPrice = act.length
+    ? Math.min(...act.map((v) => resolveUnitPrice(v, p.unit, 1, groupId)))
+    : 0;
   const multiVariant = act.length > 1;
   const multiUnit = unitsOf(p).length > 1;
 
@@ -218,15 +227,18 @@ function ProductCard({
 /** Pemilih bertahap: varian (bila >1) → satuan (bila >1). */
 function ProductChooser({
   product,
+  groupId,
   onPick,
   onClose,
 }: {
   product: ProductWithVariants;
+  groupId: string;
   onPick: (v: VariantRow, unit: ProductUnit) => void;
   onClose: () => void;
 }) {
   const act = activeVariants(product);
   const units = unitsOf(product);
+  const baseUnit = units.find((u) => u.isBase) ?? units[0];
   const [variant, setVariant] = useState<VariantRow | null>(act.length === 1 ? act[0] : null);
 
   function chooseVariant(v: VariantRow) {
@@ -269,14 +281,14 @@ function ProductChooser({
                     )}
                   </div>
                   <span className="shrink-0 text-sm font-bold tabular-nums text-brand-600 dark:text-brand-400">
-                    {formatRupiah(v.sellPrice)}
+                    {formatRupiah(resolveUnitPrice(v, baseUnit.name, baseUnit.factor, groupId))}
                   </span>
                   <StockTag stock={v.stock} unit={product.unit} />
                 </button>
               );
             })
           : units.map((u) => {
-              const price = variant!.sellPrice * u.factor;
+              const price = resolveUnitPrice(variant!, u.name, u.factor, groupId);
               return (
                 <button
                   key={u.id}

@@ -6,6 +6,7 @@ import { printReceipt } from "@/services/printing";
 import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useAuth } from "@/app/auth";
+import { resolveUnitPrice } from "@/domain/pricing";
 import type { PayMethod, VariantRow } from "@/domain/types";
 import { ProductGrid } from "./ProductGrid";
 import { PaymentDialog, type SaleResult } from "./PaymentDialog";
@@ -31,10 +32,25 @@ export function KasirPage() {
     loading: productsLoading,
     reload: reloadProducts,
   } = useAsyncData(() => getRepo().then((r) => r.listCatalog()));
+  const { data: groups } = useAsyncData(() => getRepo().then((r) => r.listCustomerGroups()));
 
   const [lines, setLines] = useState<CartLine[]>([]);
   const [query, setQuery] = useState("");
   const [scanError, setScanError] = useState<string | null>(null);
+  const [groupId, setGroupId] = useState<string>("");
+
+  // Pilih grup harga default begitu daftar grup termuat.
+  useEffect(() => {
+    if (!groupId && groups && groups.length)
+      setGroupId(groups.find((g) => g.isDefault)?.id ?? groups[0].id);
+  }, [groups, groupId]);
+
+  // Indeks varian (dengan override harga) untuk resolusi harga & re-pricing.
+  const variantIndex = useMemo(() => {
+    const m = new Map<string, VariantRow>();
+    for (const p of products ?? []) for (const v of p.variants) m.set(v.id, v);
+    return m;
+  }, [products]);
 
   // Modal pembayaran
   const [payOpen, setPayOpen] = useState(false);
@@ -54,6 +70,9 @@ export function KasirPage() {
     const baseName = cartLineName(v);
     const name = factor > 1 ? `${baseName} (${unit.name})` : baseName;
     const key = lineKey(v.id, unit.name);
+    // Harga ikut tingkat harga terpilih (override grup) — pakai data katalog.
+    const src = variantIndex.get(v.id) ?? v;
+    const price = resolveUnitPrice(src, unit.name, factor, groupId);
     setLines((prev) => {
       const i = prev.findIndex((l) => lineKey(l.variantId, l.unitName) === key);
       if (i >= 0) {
@@ -67,7 +86,7 @@ export function KasirPage() {
           productId: v.productId,
           variantId: v.id,
           name,
-          price: v.sellPrice * factor,
+          price,
           qty: 1,
           unitName: unit.name,
           unitFactor: factor,
@@ -131,6 +150,18 @@ export function KasirPage() {
   function clearCart() {
     setLines([]);
     setScanError(null);
+  }
+
+  // Ganti tingkat harga → hitung ulang harga semua baris di keranjang.
+  function changeGroup(gid: string) {
+    setGroupId(gid);
+    setLines((prev) =>
+      prev.map((l) => {
+        const src = variantIndex.get(l.variantId);
+        if (!src) return l;
+        return { ...l, price: resolveUnitPrice(src, l.unitName, l.unitFactor, gid) };
+      }),
+    );
   }
 
   function openPay() {
@@ -252,6 +283,7 @@ export function KasirPage() {
               products={products ?? []}
               loading={productsLoading}
               query={query}
+              groupId={groupId}
               onAdd={addToCart}
             />
           </div>
@@ -278,6 +310,24 @@ export function KasirPage() {
               </button>
             )}
           </div>
+
+          {groups && groups.length > 1 && (
+            <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+              <span className="text-xs font-medium text-ink-muted">Tingkat harga</span>
+              <select
+                value={groupId}
+                onChange={(e) => changeGroup(e.target.value)}
+                aria-label="Tingkat harga"
+                className="flex-1 rounded-lg border border-line bg-subtle px-2 py-1.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+              >
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="min-h-0 flex-1 overflow-auto">
             {lines.length === 0 ? (

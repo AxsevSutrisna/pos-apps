@@ -17,6 +17,26 @@ export function purchaseNumber(date: Date, sequenceToday: number): string {
   return `PB-${ymd(date)}-${String(sequenceToday).padStart(3, "0")}`;
 }
 
+/** Nomor pesanan pembelian harian: PO-YYYYMMDD-### (sequence dihitung di repo). */
+export function purchaseOrderNumber(date: Date, sequenceToday: number): string {
+  return `PO-${ymd(date)}-${String(sequenceToday).padStart(3, "0")}`;
+}
+
+/** Nomor sesi stok opname harian: OP-YYYYMMDD-### (sequence dihitung di repo). */
+export function opnameNumber(date: Date, sequenceToday: number): string {
+  return `OP-${ymd(date)}-${String(sequenceToday).padStart(3, "0")}`;
+}
+
+/** Nomor retur pembelian harian: RB-YYYYMMDD-### (sequence dihitung di repo). */
+export function purchaseReturnNumber(date: Date, sequenceToday: number): string {
+  return `RB-${ymd(date)}-${String(sequenceToday).padStart(3, "0")}`;
+}
+
+/** Nomor transfer gudang harian: TF-YYYYMMDD-### (sequence dihitung di repo). */
+export function transferNumber(date: Date, sequenceToday: number): string {
+  return `TF-${ymd(date)}-${String(sequenceToday).padStart(3, "0")}`;
+}
+
 function ymd(date: Date): string {
   return (
     `${date.getFullYear()}` +

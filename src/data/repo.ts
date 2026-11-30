@@ -4,19 +4,25 @@
 
 import type { CartLine } from "@/domain/cart";
 import type {
+  CustomerGroup,
   PayMethod,
   Permission,
   PrinterConfig,
   ProductWithVariants,
+  PurchaseOrderDetail,
+  PurchaseOrderRow,
   PurchaseRow,
   Role,
   Sale,
   SalesReport,
   StockLedgerRow,
+  StockOpnameRow,
+  StockTransferRow,
   StoreInfo,
   Supplier,
   User,
   VariantRow,
+  Warehouse,
 } from "@/domain/types";
 
 export interface NewProductInput {
@@ -69,7 +75,36 @@ export interface CreatePurchaseInput {
   supplierId?: string | null;
   note?: string;
   userId?: string;
+  purchaseOrderId?: string | null; // bila penerimaan berasal dari sebuah PO
   items: PurchaseLineInput[];
+}
+
+/** Satu baris hitung fisik stok opname (dalam satuan dasar). */
+export interface OpnameLineInput {
+  variantId: string;
+  countedQty: number;
+}
+
+export interface PostOpnameInput {
+  note?: string;
+  userId?: string;
+  items: OpnameLineInput[];
+}
+
+/** Satu baris transfer antar gudang (satuan pindah). */
+export interface TransferLineInput {
+  variantId: string;
+  qty: number;
+  unitName: string;
+  unitFactor: number;
+}
+
+export interface CreateTransferInput {
+  fromWarehouseId: string;
+  toWarehouseId: string;
+  note?: string;
+  userId?: string;
+  items: TransferLineInput[];
 }
 
 export interface CreateSaleInput {
@@ -126,16 +161,41 @@ export interface Repo {
   deleteVariant(id: string): Promise<void>;
   adjustVariantStock(variantId: string, delta: number, note?: string): Promise<void>;
   listStockLedger(limit?: number): Promise<StockLedgerRow[]>;
+  // Stok opname (hitung fisik → posting selisih)
+  postOpname(input: PostOpnameInput): Promise<{ id: string; number: string; changed: number }>;
+  listOpnames(limit?: number): Promise<StockOpnameRow[]>;
+  // Gudang & transfer antar gudang
+  listWarehouses(): Promise<Warehouse[]>;
+  createWarehouse(name: string): Promise<string>;
+  stockByWarehouse(warehouseId: string): Promise<{ variantId: string; stock: number }[]>;
+  createTransfer(input: CreateTransferInput): Promise<{ id: string; number: string }>;
+  listTransfers(limit?: number): Promise<StockTransferRow[]>;
   // Satuan transaksi (konversi): dasar + alternatif per produk.
   addProductUnit(productId: string, input: { name: string; factor: number }): Promise<string>;
   deleteProductUnit(id: string): Promise<void>;
+  // Harga grosir / tingkat harga (P2b)
+  listCustomerGroups(): Promise<CustomerGroup[]>;
+  createCustomerGroup(name: string): Promise<string>;
+  setVariantPrices(
+    variantId: string,
+    prices: { groupId: string; unitName: string; price: number }[],
+  ): Promise<void>;
   createSale(input: CreateSaleInput): Promise<SaleWithItems>;
   // --- Pembelian (P2) ---
   listSuppliers(): Promise<Supplier[]>;
   createSupplier(input: { name: string; phone?: string; address?: string }): Promise<string>;
   createPurchase(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }>;
   listPurchases(limit?: number): Promise<PurchaseRow[]>;
+  /** Pengeluaran pembelian NETO dalam rentang (pembelian − retur). */
   purchasesTotal(fromISO: string, toISO: string): Promise<number>;
+  // Retur pembelian (barang keluar ke supplier + koreksi HPP)
+  createPurchaseReturn(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }>;
+  listPurchaseReturns(limit?: number): Promise<PurchaseRow[]>;
+  // Purchase Order (pesanan sebelum terima)
+  createPurchaseOrder(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }>;
+  listPurchaseOrders(limit?: number): Promise<PurchaseOrderRow[]>;
+  getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null>;
+  cancelPurchaseOrder(id: string): Promise<void>;
   getStore(): Promise<StoreInfo>;
   setStore(info: StoreInfo): Promise<void>;
   getPrinterConfig(): Promise<PrinterConfig | null>;

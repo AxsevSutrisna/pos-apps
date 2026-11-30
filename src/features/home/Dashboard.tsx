@@ -164,7 +164,7 @@ export function Dashboard() {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-4 py-3 shadow-card">
           <span className="text-sm text-ink-muted">
             Pengeluaran pembelian ({rangeLabel})
-            <span className="ml-2 text-xs text-ink-faint">barang masuk dari supplier · riil</span>
+            <span className="ml-2 text-xs text-ink-faint">neto (pembelian − retur) · riil</span>
           </span>
           <b className="text-lg tabular-nums text-ink">{formatRupiah(purchases)}</b>
         </div>

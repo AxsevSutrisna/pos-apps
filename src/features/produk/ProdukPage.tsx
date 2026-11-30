@@ -2,21 +2,30 @@ import { useMemo, useState } from "react";
 import { formatRupiah } from "@/domain/format";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { getRepo } from "@/data/repo";
-import type { ProductUnit, ProductWithVariants, VariantRow } from "@/domain/types";
+import type {
+  CustomerGroup,
+  ProductUnit,
+  ProductWithVariants,
+  VariantRow,
+} from "@/domain/types";
 import { useAuth } from "@/app/auth";
 import { Field, Input, Modal, ModalFooter, StockBadge } from "@/components";
 
 export function ProdukPage() {
   const { can } = useAuth();
   const canManage = can("produk.manage");
-  const { data, loading, reload } = useAsyncData(() =>
-    getRepo().then((r) => r.listCatalog()),
-  );
-  const products = data ?? [];
+  const { data, loading, reload } = useAsyncData(async () => {
+    const r = await getRepo();
+    const [catalog, groups] = await Promise.all([r.listCatalog(), r.listCustomerGroups()]);
+    return { catalog, groups };
+  });
+  const products = data?.catalog ?? [];
+  const groups = data?.groups ?? [];
 
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [showAddProduct, setShowAddProduct] = useState(false);
+  const [showGroups, setShowGroups] = useState(false);
   const [variantFor, setVariantFor] = useState<{
     product: ProductWithVariants;
     variant?: VariantRow;
@@ -24,6 +33,7 @@ export function ProdukPage() {
   const [adjustFor, setAdjustFor] = useState<VariantRow | null>(null);
   const [deleteFor, setDeleteFor] = useState<VariantRow | null>(null);
   const [unitsFor, setUnitsFor] = useState<ProductWithVariants | null>(null);
+  const [priceFor, setPriceFor] = useState<{ product: ProductWithVariants; variant: VariantRow } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const searching = query.trim().length > 0;
@@ -91,15 +101,26 @@ export function ProdukPage() {
             <b className="tabular-nums text-ink">{formatRupiah(totalStockValue)}</b>
           </p>
           {canManage && (
-            <button
-              onClick={() => {
-                setShowAddProduct(true);
-                setError(null);
-              }}
-              className="shrink-0 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
-            >
-              + Tambah Produk
-            </button>
+            <>
+              <button
+                onClick={() => {
+                  setShowGroups(true);
+                  setError(null);
+                }}
+                className="shrink-0 rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
+              >
+                Grup Harga
+              </button>
+              <button
+                onClick={() => {
+                  setShowAddProduct(true);
+                  setError(null);
+                }}
+                className="shrink-0 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
+              >
+                + Tambah Produk
+              </button>
+            </>
           )}
         </div>
 
@@ -153,6 +174,10 @@ export function ProdukPage() {
                       }}
                       onAdjust={(v) => {
                         setAdjustFor(v);
+                        setError(null);
+                      }}
+                      onEditPrices={(v) => {
+                        setPriceFor({ product: p, variant: v });
                         setError(null);
                       }}
                       onDelete={(v) => {
@@ -225,6 +250,29 @@ export function ProdukPage() {
         />
       )}
 
+      {priceFor && (
+        <PriceDialog
+          product={priceFor.product}
+          variant={priceFor.variant}
+          groups={groups}
+          onClose={() => setPriceFor(null)}
+          onSaved={() => {
+            setPriceFor(null);
+            reload();
+          }}
+          onError={setError}
+        />
+      )}
+
+      {showGroups && (
+        <GroupsDialog
+          groups={groups}
+          onClose={() => setShowGroups(false)}
+          onChanged={reload}
+          onError={setError}
+        />
+      )}
+
       {error && (
         <p className="fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-lg">
           {error}
@@ -246,6 +294,7 @@ function ProductRows({
   onManageUnits,
   onEditVariant,
   onAdjust,
+  onEditPrices,
   onDelete,
 }: {
   product: ProductWithVariants;
@@ -257,6 +306,7 @@ function ProductRows({
   onManageUnits: () => void;
   onEditVariant: (v: VariantRow) => void;
   onAdjust: (v: VariantRow) => void;
+  onEditPrices: (v: VariantRow) => void;
   onDelete: (v: VariantRow) => void;
 }) {
   const prices = product.variants.map((v) => v.sellPrice);
@@ -345,6 +395,7 @@ function ProductRows({
               {canManage ? (
                 <div className="flex justify-end gap-1.5">
                   <SubAction onClick={() => onAdjust(v)}>Stok</SubAction>
+                  <SubAction onClick={() => onEditPrices(v)}>Harga</SubAction>
                   <SubAction onClick={() => onEditVariant(v)}>Ubah</SubAction>
                   <SubAction onClick={() => onDelete(v)} danger>
                     Hapus
@@ -892,6 +943,204 @@ function UnitsDialog({
             Tambah
           </button>
         </form>
+      </div>
+    </Modal>
+  );
+}
+
+// ---- Dialog: kelola grup harga (tingkat pelanggan) ----
+
+function GroupsDialog({
+  groups,
+  onClose,
+  onChanged,
+  onError,
+}: {
+  groups: CustomerGroup[];
+  onClose: () => void;
+  onChanged: () => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [list, setList] = useState<CustomerGroup[]>(groups);
+  const [name, setName] = useState("");
+  const [pending, setPending] = useState(false);
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    onError(null);
+    setPending(true);
+    try {
+      const repo = await getRepo();
+      const id = await repo.createCustomerGroup(name.trim());
+      setList((prev) => [...prev, { id, name: name.trim(), isDefault: false, isActive: true }]);
+      setName("");
+      onChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Gagal menambah grup");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Grup Harga"
+      subtitle="Tingkat harga pelanggan (eceran / grosir / reseller)"
+      onClose={onClose}
+      footer={
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex-1 rounded-xl border border-line py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+        >
+          Selesai
+        </button>
+      }
+    >
+      <div className="space-y-3">
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
+          {list.map((g) => (
+            <li key={g.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-sm">
+              <span className="font-medium">{g.name}</span>
+              {g.isDefault && (
+                <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] font-semibold text-ink-muted">
+                  default
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+        <form onSubmit={add} className="flex items-end gap-2">
+          <div className="flex-1">
+            <Field label="Grup baru">
+              <Input value={name} onChange={setName} placeholder="mis. Grosir" required />
+            </Field>
+          </div>
+          <button
+            type="submit"
+            disabled={pending}
+            className="h-[42px] shrink-0 rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
+          >
+            Tambah
+          </button>
+        </form>
+      </div>
+    </Modal>
+  );
+}
+
+// ---- Dialog: harga grosir per (grup × satuan) ----
+
+function PriceDialog({
+  product,
+  variant,
+  groups,
+  onClose,
+  onSaved,
+  onError,
+}: {
+  product: ProductWithVariants;
+  variant: VariantRow;
+  groups: CustomerGroup[];
+  onClose: () => void;
+  onSaved: () => void;
+  onError: (msg: string | null) => void;
+}) {
+  const units =
+    product.units.length > 0
+      ? product.units
+      : [{ id: "base", name: product.unit, factor: 1, isBase: true }];
+  const [pending, setPending] = useState(false);
+  // Nilai input per sel "groupId|unitName" (string kosong = pakai harga dasar).
+  const [cells, setCells] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const o of variant.prices) init[`${o.groupId}|${o.unitName}`] = String(o.price);
+    return init;
+  });
+
+  const key = (g: string, u: string) => `${g}|${u}`;
+  const fallback = (factor: number) => variant.sellPrice * factor;
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    onError(null);
+    setPending(true);
+    try {
+      const repo = await getRepo();
+      const prices: { groupId: string; unitName: string; price: number }[] = [];
+      for (const g of groups) {
+        for (const u of units) {
+          const raw = cells[key(g.id, u.name)];
+          if (raw === undefined || raw.trim() === "") continue;
+          const price = Math.round(Number(raw) || 0);
+          if (price > 0) prices.push({ groupId: g.id, unitName: u.name, price });
+        }
+      }
+      await repo.setVariantPrices(variant.id, prices);
+      onSaved();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Gagal menyimpan harga");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Harga & Grosir"
+      subtitle={`${variant.productName} · ${variant.variantName}`}
+      onClose={onClose}
+      onSubmit={submit}
+      size="lg"
+      busy={pending}
+      footer={<ModalFooter pending={pending} onClose={onClose} label="Simpan Harga" />}
+    >
+      <div className="space-y-3">
+        <p className="text-xs text-ink-faint">
+          Kosongkan sel untuk memakai harga dasar (harga retail × isi satuan). Isi untuk
+          menetapkan harga khusus per tingkat harga &amp; satuan (mis. harga karton grosir).
+        </p>
+        <div className="overflow-x-auto rounded-xl border border-line">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                <th className="px-3 py-2 font-semibold">Satuan</th>
+                {groups.map((g) => (
+                  <th key={g.id} className="px-3 py-2 text-right font-semibold">
+                    {g.name}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {units.map((u) => (
+                <tr key={u.id}>
+                  <td className="px-3 py-2">
+                    <p className="font-medium">{u.name}</p>
+                    {u.factor > 1 && (
+                      <p className="text-xs text-ink-faint tabular-nums">
+                        = {u.factor} {product.unit}
+                      </p>
+                    )}
+                  </td>
+                  {groups.map((g) => (
+                    <td key={g.id} className="px-3 py-2">
+                      <input
+                        value={cells[key(g.id, u.name)] ?? ""}
+                        onChange={(e) =>
+                          setCells((prev) => ({ ...prev, [key(g.id, u.name)]: e.target.value }))
+                        }
+                        inputMode="numeric"
+                        placeholder={String(fallback(u.factor))}
+                        className="h-9 w-28 rounded-lg border border-line bg-subtle px-2 text-right text-sm tabular-nums outline-none focus:border-brand-500 focus:bg-card"
+                      />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </Modal>
   );

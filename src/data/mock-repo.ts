@@ -4,13 +4,21 @@
 // Data TIDAK persisten (hilang saat refresh) — hanya untuk mencoba UI.
 
 import { calcTotals, changeFor, lineTotal, type CartLine } from "@/domain/cart";
-import { invoiceNumber, purchaseNumber } from "@/domain/format";
+import {
+  invoiceNumber,
+  opnameNumber,
+  purchaseNumber,
+  purchaseOrderNumber,
+  purchaseReturnNumber,
+  transferNumber,
+} from "@/domain/format";
 import { buildSalesReport } from "@/domain/report";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
   Barcode,
   Category,
+  CustomerGroup,
   PayMethod,
   Payment,
   Permission,
@@ -19,12 +27,17 @@ import type {
   ProductVariant,
   ProductWithVariants,
   Role,
+  PurchaseOrderDetail,
+  PurchaseOrderRow,
+  PurchaseOrderStatus,
   PurchaseRow,
   Sale,
   SaleItem,
   SalesReport,
   StockLedgerRow,
   StockMovement,
+  StockOpnameRow,
+  StockTransferRow,
   StoreInfo,
   Supplier,
   User,
@@ -34,6 +47,7 @@ import type {
 import type {
   CreatePurchaseInput,
   CreateSaleInput,
+  CreateTransferInput,
   NewProductInput,
   NewUserInput,
   NewVariantInput,
@@ -80,6 +94,55 @@ interface MockPurchase {
   total: number;
   note: string | null;
   userId: string | null;
+  poId: string | null;
+}
+
+interface MockPurchaseOrder {
+  id: string;
+  number: string;
+  supplierId: string | null;
+  at: string;
+  status: PurchaseOrderStatus;
+  total: number;
+  note: string | null;
+  userId: string | null;
+}
+
+interface MockPurchaseOrderItem {
+  id: string;
+  poId: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  qty: number;
+  unitName: string;
+  unitFactor: number;
+  unitCost: number;
+  lineTotal: number;
+}
+
+interface MockPurchaseReturn {
+  id: string;
+  number: string;
+  supplierId: string | null;
+  at: string;
+  total: number;
+  note: string | null;
+  userId: string | null;
+}
+
+interface MockPurchaseReturnItem {
+  id: string;
+  returnId: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  qty: number;
+  unitName: string;
+  unitFactor: number;
+  unitCost: number;
+  lineTotal: number;
+  avgCostAfter: number;
 }
 
 interface MockPurchaseItem {
@@ -96,6 +159,58 @@ interface MockPurchaseItem {
   avgCostAfter: number;
 }
 
+interface MockVariantPrice {
+  id: string;
+  variantId: string;
+  groupId: string;
+  unitName: string;
+  price: number;
+}
+
+interface MockOpname {
+  id: string;
+  number: string;
+  at: string;
+  note: string | null;
+  userId: string | null;
+}
+
+interface MockOpnameItem {
+  id: string;
+  opnameId: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  unitName: string;
+  systemQty: number;
+  countedQty: number;
+  diff: number;
+}
+
+interface MockTransfer {
+  id: string;
+  number: string;
+  fromWarehouseId: string;
+  toWarehouseId: string;
+  at: string;
+  note: string | null;
+  userId: string | null;
+}
+
+interface MockTransferItem {
+  id: string;
+  transferId: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  qty: number;
+  unitName: string;
+  unitFactor: number;
+  baseQty: number;
+}
+
+const DEFAULT_GROUP_ID = "grp-umum";
+
 interface Store {
   categories: Category[];
   products: Product[];
@@ -110,6 +225,16 @@ interface Store {
   suppliers: Supplier[];
   purchases: MockPurchase[];
   purchaseItems: MockPurchaseItem[];
+  purchaseOrders: MockPurchaseOrder[];
+  purchaseOrderItems: MockPurchaseOrderItem[];
+  purchaseReturns: MockPurchaseReturn[];
+  purchaseReturnItems: MockPurchaseReturnItem[];
+  customerGroups: CustomerGroup[];
+  variantPrices: MockVariantPrice[];
+  opnames: MockOpname[];
+  opnameItems: MockOpnameItem[];
+  transfers: MockTransfer[];
+  transferItems: MockTransferItem[];
   store: StoreInfo;
   printer: PrinterConfig | null;
   roles: MockRole[];
@@ -257,6 +382,18 @@ function seed(): Store {
     suppliers: [],
     purchases: [],
     purchaseItems: [],
+    purchaseOrders: [],
+    purchaseOrderItems: [],
+    purchaseReturns: [],
+    purchaseReturnItems: [],
+    customerGroups: [
+      { id: DEFAULT_GROUP_ID, name: "Umum", isDefault: true, isActive: true },
+    ],
+    variantPrices: [],
+    opnames: [],
+    opnameItems: [],
+    transfers: [],
+    transferItems: [],
     store: settings.store,
     printer: settings.printer,
     roles: [],
@@ -387,6 +524,9 @@ export function createMockRepo(): Repo {
       taxRate: v.taxRate,
       isActive: v.isActive,
       stock: variantStockOf(v.id),
+      prices: db.variantPrices
+        .filter((p) => p.variantId === v.id)
+        .map((p) => ({ groupId: p.groupId, unitName: p.unitName, price: p.price })),
     };
   };
 
@@ -642,6 +782,7 @@ export function createMockRepo(): Repo {
           const p = db.products.find((x) => x.id === m.productId);
           const v = db.variants.find((x) => x.id === m.variantId);
           const u = db.users.find((x) => x.id === m.userId);
+          const w = db.warehouses.find((x) => x.id === m.warehouseId);
           return {
             id: m.id,
             at: m.at,
@@ -651,9 +792,230 @@ export function createMockRepo(): Repo {
             productName: p?.name ?? "—",
             variantName: v?.name ?? "—",
             unitName: p?.unit ?? "pcs",
+            warehouseName: w?.name ?? null,
             userName: u?.name ?? null,
           };
         });
+    },
+
+    async postOpname(input): Promise<{ id: string; number: string; changed: number }> {
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang dihitung");
+      for (const l of lines) {
+        if (!Number.isFinite(l.countedQty) || l.countedQty < 0)
+          throw new Error("Jumlah hitung tidak valid");
+        if (!db.variants.some((v) => v.id === l.variantId))
+          throw new Error("Varian tidak ditemukan");
+      }
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
+      const seq = db.opnames.filter((o) => new Date(o.at).getTime() >= startOfDay).length + 1;
+      const number = opnameNumber(now, seq);
+      const opnameId = uid();
+      const userId = input.userId ?? null;
+
+      let changed = 0;
+      for (const l of lines) {
+        const variant = db.variants.find((v) => v.id === l.variantId)!;
+        const product = db.products.find((p) => p.id === variant.productId);
+        const counted = Math.round(l.countedQty);
+        const systemQty = variantStockOf(l.variantId);
+        const diff = counted - systemQty;
+        const name =
+          variant.name && variant.name !== "Default"
+            ? `${product?.name ?? ""} – ${variant.name}`
+            : product?.name ?? "";
+        db.opnameItems.push({
+          id: uid(),
+          opnameId,
+          productId: variant.productId,
+          variantId: l.variantId,
+          name,
+          unitName: product?.unit ?? "pcs",
+          systemQty,
+          countedQty: counted,
+          diff,
+        });
+        if (diff !== 0) {
+          changed += 1;
+          db.movements.push({
+            id: uid(),
+            productId: variant.productId,
+            variantId: l.variantId,
+            warehouseId: DEFAULT_WAREHOUSE_ID,
+            type: "OPNAME",
+            qty: diff,
+            ref: number,
+            at: iso,
+            userId,
+          });
+        }
+      }
+      db.opnames.push({ id: opnameId, number, at: iso, note: input.note ?? null, userId });
+      return { id: opnameId, number, changed };
+    },
+
+    async listOpnames(limit = 100): Promise<StockOpnameRow[]> {
+      return [...db.opnames]
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((o) => {
+          const items = db.opnameItems.filter((i) => i.opnameId === o.id);
+          return {
+            id: o.id,
+            number: o.number,
+            at: o.at,
+            note: o.note,
+            itemCount: items.length,
+            changed: items.filter((i) => i.diff !== 0).length,
+            netDiff: items.reduce((s, i) => s + i.diff, 0),
+          };
+        });
+    },
+
+    async listWarehouses(): Promise<Warehouse[]> {
+      return db.warehouses
+        .filter((w) => w.isActive)
+        .slice()
+        .sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0) || a.name.localeCompare(b.name));
+    },
+
+    async createWarehouse(name: string): Promise<string> {
+      const n = name.trim();
+      if (!n) throw new Error("Nama gudang wajib diisi");
+      if (db.warehouses.some((w) => w.name.toLowerCase() === n.toLowerCase()))
+        throw new Error(`Gudang "${n}" sudah ada`);
+      const w: Warehouse = { id: uid(), name: n, isDefault: false, isActive: true };
+      db.warehouses.push(w);
+      return w.id;
+    },
+
+    async stockByWarehouse(warehouseId: string): Promise<{ variantId: string; stock: number }[]> {
+      const map = new Map<string, number>();
+      for (const m of db.movements) {
+        if (m.warehouseId !== warehouseId || !m.variantId) continue;
+        map.set(m.variantId, (map.get(m.variantId) ?? 0) + m.qty);
+      }
+      return [...map.entries()].map(([variantId, stock]) => ({ variantId, stock }));
+    },
+
+    async createTransfer(input: CreateTransferInput): Promise<{ id: string; number: string }> {
+      const { fromWarehouseId, toWarehouseId } = input;
+      if (!fromWarehouseId || !toWarehouseId) throw new Error("Pilih gudang asal & tujuan");
+      if (fromWarehouseId === toWarehouseId)
+        throw new Error("Gudang asal & tujuan harus berbeda");
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang dipindah");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error("Jumlah pindah harus lebih dari 0");
+        if (!db.variants.some((v) => v.id === l.variantId))
+          throw new Error("Varian tidak ditemukan");
+      }
+      const srcStock = (vid: string) =>
+        db.movements
+          .filter((m) => m.warehouseId === fromWarehouseId && m.variantId === vid)
+          .reduce((s, m) => s + m.qty, 0);
+      const need = new Map<string, number>();
+      for (const l of lines)
+        need.set(l.variantId, (need.get(l.variantId) ?? 0) + l.qty * (l.unitFactor || 1));
+      const shortages: string[] = [];
+      for (const [vid, q] of need) {
+        const have = srcStock(vid);
+        if (q > have) {
+          const v = db.variants.find((x) => x.id === vid);
+          const p = v ? db.products.find((x) => x.id === v.productId) : undefined;
+          shortages.push(`${p?.name ?? vid} (pindah ${q}, tersedia ${have})`);
+        }
+      }
+      if (shortages.length)
+        throw new Error(`Stok gudang asal tidak cukup: ${shortages.join("; ")}`);
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
+      const seq = db.transfers.filter((t) => new Date(t.at).getTime() >= startOfDay).length + 1;
+      const number = transferNumber(now, seq);
+      const transferId = uid();
+      const userId = input.userId ?? null;
+
+      for (const l of lines) {
+        const variant = db.variants.find((v) => v.id === l.variantId)!;
+        const product = db.products.find((p) => p.id === variant.productId);
+        const factor = l.unitFactor || 1;
+        const baseQty = l.qty * factor;
+        const name =
+          variant.name && variant.name !== "Default"
+            ? `${product?.name ?? ""} – ${variant.name}`
+            : product?.name ?? "";
+        db.transferItems.push({
+          id: uid(),
+          transferId,
+          productId: variant.productId,
+          variantId: l.variantId,
+          name,
+          qty: l.qty,
+          unitName: l.unitName,
+          unitFactor: factor,
+          baseQty,
+        });
+        db.movements.push({
+          id: uid(),
+          productId: variant.productId,
+          variantId: l.variantId,
+          warehouseId: fromWarehouseId,
+          type: "TRANSFER",
+          qty: -baseQty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+        db.movements.push({
+          id: uid(),
+          productId: variant.productId,
+          variantId: l.variantId,
+          warehouseId: toWarehouseId,
+          type: "TRANSFER",
+          qty: baseQty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+      }
+      db.transfers.push({
+        id: transferId,
+        number,
+        fromWarehouseId,
+        toWarehouseId,
+        at: iso,
+        note: input.note ?? null,
+        userId,
+      });
+      return { id: transferId, number };
+    },
+
+    async listTransfers(limit = 100): Promise<StockTransferRow[]> {
+      return [...db.transfers]
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((t) => ({
+          id: t.id,
+          number: t.number,
+          at: t.at,
+          note: t.note,
+          fromName: db.warehouses.find((w) => w.id === t.fromWarehouseId)?.name ?? null,
+          toName: db.warehouses.find((w) => w.id === t.toWarehouseId)?.name ?? null,
+          itemCount: db.transferItems.filter((i) => i.transferId === t.id).length,
+        }));
     },
 
     async addProductUnit(productId, input): Promise<string> {
@@ -690,6 +1052,40 @@ export function createMockRepo(): Repo {
       if (!u) throw new Error("Satuan tidak ditemukan");
       if (u.isBase) throw new Error("Satuan dasar tidak dapat dihapus");
       db.productUnits = db.productUnits.filter((x) => x.id !== id);
+    },
+
+    async listCustomerGroups(): Promise<CustomerGroup[]> {
+      return db.customerGroups
+        .filter((g) => g.isActive)
+        .slice()
+        .sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0) || a.name.localeCompare(b.name));
+    },
+
+    async createCustomerGroup(name: string): Promise<string> {
+      const n = name.trim();
+      if (!n) throw new Error("Nama grup wajib diisi");
+      if (db.customerGroups.some((g) => g.name.toLowerCase() === n.toLowerCase()))
+        throw new Error(`Grup "${n}" sudah ada`);
+      const g: CustomerGroup = { id: uid(), name: n, isDefault: false, isActive: true };
+      db.customerGroups.push(g);
+      return g.id;
+    },
+
+    async setVariantPrices(variantId, prices): Promise<void> {
+      if (!db.variants.some((v) => v.id === variantId))
+        throw new Error("Varian tidak ditemukan");
+      db.variantPrices = db.variantPrices.filter((p) => p.variantId !== variantId);
+      for (const p of prices) {
+        const price = Math.round(p.price);
+        if (!Number.isFinite(price) || price < 0) continue;
+        db.variantPrices.push({
+          id: uid(),
+          variantId,
+          groupId: p.groupId,
+          unitName: p.unitName,
+          price,
+        });
+      }
     },
 
     async createSale(input: CreateSaleInput): Promise<SaleWithItems> {
@@ -892,7 +1288,12 @@ export function createMockRepo(): Repo {
         total,
         note: input.note ?? null,
         userId,
+        poId: input.purchaseOrderId ?? null,
       });
+      if (input.purchaseOrderId) {
+        const po = db.purchaseOrders.find((o) => o.id === input.purchaseOrderId);
+        if (po) po.status = "RECEIVED";
+      }
       return { id: purchaseId, number, total };
     },
 
@@ -913,12 +1314,238 @@ export function createMockRepo(): Repo {
     async purchasesTotal(fromISO: string, toISO: string): Promise<number> {
       const from = new Date(fromISO).getTime();
       const to = new Date(toISO).getTime();
-      return db.purchases
-        .filter((p) => {
-          const t = new Date(p.at).getTime();
-          return t >= from && t <= to;
-        })
-        .reduce((s, p) => s + p.total, 0);
+      const inRange = (at: string) => {
+        const t = new Date(at).getTime();
+        return t >= from && t <= to;
+      };
+      const buy = db.purchases.filter((p) => inRange(p.at)).reduce((s, p) => s + p.total, 0);
+      const ret = db.purchaseReturns
+        .filter((r) => inRange(r.at))
+        .reduce((s, r) => s + r.total, 0);
+      return buy - ret; // neto
+    },
+
+    async createPurchaseReturn(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }> {
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang diretur");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error("Jumlah retur harus lebih dari 0");
+        if (!Number.isFinite(l.unitCost) || l.unitCost < 0)
+          throw new Error("Biaya retur tidak valid");
+        if (!db.variants.some((v) => v.id === l.variantId))
+          throw new Error("Varian tidak ditemukan");
+      }
+      // Validasi stok (gabung per varian dalam satuan dasar).
+      const need = new Map<string, number>();
+      for (const l of lines)
+        need.set(l.variantId, (need.get(l.variantId) ?? 0) + l.qty * (l.unitFactor || 1));
+      const shortages: string[] = [];
+      for (const [vid, q] of need) {
+        const stock = variantStockOf(vid);
+        if (q > stock) {
+          const v = db.variants.find((x) => x.id === vid);
+          const p = v ? db.products.find((x) => x.id === v.productId) : undefined;
+          shortages.push(`${p?.name ?? vid} (retur ${q}, stok ${stock})`);
+        }
+      }
+      if (shortages.length)
+        throw new Error(`Stok tidak cukup untuk retur: ${shortages.join("; ")}`);
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
+      const seq =
+        db.purchaseReturns.filter((r) => new Date(r.at).getTime() >= startOfDay).length + 1;
+      const number = purchaseReturnNumber(now, seq);
+      const returnId = uid();
+      const userId = input.userId ?? null;
+
+      let total = 0;
+      for (const l of lines) {
+        const variant = db.variants.find((v) => v.id === l.variantId)!;
+        const product = db.products.find((p) => p.id === variant.productId);
+        const factor = l.unitFactor || 1;
+        const baseQty = l.qty * factor;
+        const costPerBase = Math.round(l.unitCost / factor);
+        const lineTotal = l.unitCost * l.qty;
+        total += lineTotal;
+        const curStock = variantStockOf(l.variantId);
+        const newStock = curStock - baseQty;
+        const newCost =
+          newStock > 0
+            ? Math.max(0, Math.round((curStock * variant.costPrice - baseQty * costPerBase) / newStock))
+            : variant.costPrice;
+        variant.costPrice = newCost;
+        const name =
+          variant.name && variant.name !== "Default"
+            ? `${product?.name ?? ""} – ${variant.name}`
+            : product?.name ?? "";
+        db.movements.push({
+          id: uid(),
+          productId: variant.productId,
+          variantId: l.variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
+          type: "RETURN",
+          qty: -baseQty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+        db.purchaseReturnItems.push({
+          id: uid(),
+          returnId,
+          productId: variant.productId,
+          variantId: l.variantId,
+          name,
+          qty: l.qty,
+          unitName: l.unitName,
+          unitFactor: factor,
+          unitCost: l.unitCost,
+          lineTotal,
+          avgCostAfter: newCost,
+        });
+      }
+      db.purchaseReturns.push({
+        id: returnId,
+        number,
+        supplierId: input.supplierId ?? null,
+        at: iso,
+        total,
+        note: input.note ?? null,
+        userId,
+      });
+      return { id: returnId, number, total };
+    },
+
+    async listPurchaseReturns(limit = 100): Promise<PurchaseRow[]> {
+      return [...db.purchaseReturns]
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((r) => ({
+          id: r.id,
+          number: r.number,
+          at: r.at,
+          total: r.total,
+          supplierName: db.suppliers.find((s) => s.id === r.supplierId)?.name ?? null,
+          itemCount: db.purchaseReturnItems.filter((i) => i.returnId === r.id).length,
+        }));
+    },
+
+    async createPurchaseOrder(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }> {
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang di pesanan");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error("Jumlah pesan harus lebih dari 0");
+        if (!Number.isFinite(l.unitCost) || l.unitCost < 0)
+          throw new Error("Harga estimasi tidak valid");
+        if (!db.variants.some((v) => v.id === l.variantId))
+          throw new Error("Varian tidak ditemukan");
+      }
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
+      const seq =
+        db.purchaseOrders.filter((o) => new Date(o.at).getTime() >= startOfDay).length + 1;
+      const number = purchaseOrderNumber(now, seq);
+      const poId = uid();
+      const userId = input.userId ?? null;
+
+      let total = 0;
+      for (const l of lines) {
+        const variant = db.variants.find((v) => v.id === l.variantId)!;
+        const product = db.products.find((p) => p.id === variant.productId);
+        const factor = l.unitFactor || 1;
+        const lineTotal = l.unitCost * l.qty;
+        total += lineTotal;
+        const name =
+          variant.name && variant.name !== "Default"
+            ? `${product?.name ?? ""} – ${variant.name}`
+            : product?.name ?? "";
+        db.purchaseOrderItems.push({
+          id: uid(),
+          poId,
+          productId: variant.productId,
+          variantId: l.variantId,
+          name,
+          qty: l.qty,
+          unitName: l.unitName,
+          unitFactor: factor,
+          unitCost: l.unitCost,
+          lineTotal,
+        });
+      }
+      db.purchaseOrders.push({
+        id: poId,
+        number,
+        supplierId: input.supplierId ?? null,
+        at: iso,
+        status: "OPEN",
+        total,
+        note: input.note ?? null,
+        userId,
+      });
+      return { id: poId, number, total };
+    },
+
+    async listPurchaseOrders(limit = 100): Promise<PurchaseOrderRow[]> {
+      return [...db.purchaseOrders]
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(limit)))
+        .map((o) => ({
+          id: o.id,
+          number: o.number,
+          at: o.at,
+          status: o.status,
+          total: o.total,
+          supplierName: db.suppliers.find((s) => s.id === o.supplierId)?.name ?? null,
+          itemCount: db.purchaseOrderItems.filter((i) => i.poId === o.id).length,
+        }));
+    },
+
+    async getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null> {
+      const o = db.purchaseOrders.find((x) => x.id === id);
+      if (!o) return null;
+      return {
+        id: o.id,
+        number: o.number,
+        at: o.at,
+        supplierId: o.supplierId,
+        supplierName: db.suppliers.find((s) => s.id === o.supplierId)?.name ?? null,
+        status: o.status,
+        note: o.note,
+        total: o.total,
+        items: db.purchaseOrderItems
+          .filter((i) => i.poId === id)
+          .map((i) => ({
+            id: i.id,
+            productId: i.productId,
+            variantId: i.variantId,
+            name: i.name,
+            qty: i.qty,
+            unitName: i.unitName,
+            unitFactor: i.unitFactor,
+            unitCost: i.unitCost,
+            lineTotal: i.lineTotal,
+          })),
+      };
+    },
+
+    async cancelPurchaseOrder(id: string): Promise<void> {
+      const o = db.purchaseOrders.find((x) => x.id === id);
+      if (!o) throw new Error("PO tidak ditemukan");
+      if (o.status !== "OPEN")
+        throw new Error("Hanya PO berstatus OPEN yang bisa dibatalkan");
+      o.status = "CANCELLED";
     },
 
     async getStore() {

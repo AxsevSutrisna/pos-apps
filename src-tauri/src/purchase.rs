@@ -19,6 +19,7 @@ pub struct PurchaseIn {
     total: i64,
     note: Option<String>,
     user_id: Option<String>,
+    po_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,8 +82,8 @@ pub async fn create_purchase_tx(
 
     let p = &payload.purchase;
     sqlx::query(
-        "INSERT INTO Purchase (id, number, supplierId, warehouseId, at, status, total, note, userId) \
-         VALUES (?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?)",
+        "INSERT INTO Purchase (id, number, supplierId, warehouseId, at, status, total, note, userId, poId) \
+         VALUES (?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?)",
     )
     .bind(p.id.clone())
     .bind(p.number.clone())
@@ -92,6 +93,7 @@ pub async fn create_purchase_tx(
     .bind(p.total)
     .bind(p.note.clone())
     .bind(p.user_id.clone())
+    .bind(p.po_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -121,6 +123,225 @@ pub async fn create_purchase_tx(
         sqlx::query(
             "INSERT INTO StockMovement (id, productId, variantId, warehouseId, type, qty, ref, at, userId) \
              VALUES (?, ?, ?, ?, 'PURCHASE', ?, ?, ?, ?)",
+        )
+        .bind(m.id.clone())
+        .bind(m.product_id.clone())
+        .bind(m.variant_id.clone())
+        .bind(m.warehouse_id.clone())
+        .bind(m.qty)
+        .bind(m.reference.clone())
+        .bind(m.at.clone())
+        .bind(m.user_id.clone())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    for c in &payload.variant_costs {
+        sqlx::query("UPDATE ProductVariant SET costPrice = ? WHERE id = ?")
+            .bind(c.cost_price)
+            .bind(c.variant_id.clone())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    // Bila penerimaan berasal dari PO, tandai PO selesai diterima.
+    if let Some(po_id) = &payload.purchase.po_id {
+        sqlx::query("UPDATE PurchaseOrder SET status = 'RECEIVED' WHERE id = ?")
+            .bind(po_id.clone())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---- Buat Purchase Order (pesanan) atomik: header + baris ----
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseOrderIn {
+    id: String,
+    number: String,
+    supplier_id: Option<String>,
+    at: String,
+    total: i64,
+    note: Option<String>,
+    user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseOrderItemIn {
+    id: String,
+    po_id: String,
+    product_id: String,
+    variant_id: String,
+    name: String,
+    qty: i64,
+    unit_name: String,
+    unit_factor: i64,
+    unit_cost: i64,
+    line_total: i64,
+}
+
+#[derive(Deserialize)]
+pub struct CreatePurchaseOrderPayload {
+    order: PurchaseOrderIn,
+    items: Vec<PurchaseOrderItemIn>,
+}
+
+#[tauri::command]
+pub async fn create_purchase_order_tx(
+    db_instances: tauri::State<'_, DbInstances>,
+    payload: CreatePurchaseOrderPayload,
+) -> Result<(), String> {
+    let instances = db_instances.0.read().await;
+    let pool = match instances.get(DB_KEY) {
+        Some(DbPool::Sqlite(pool)) => pool,
+        _ => return Err("Database SQLite belum dimuat".into()),
+    };
+
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+    let o = &payload.order;
+    sqlx::query(
+        "INSERT INTO PurchaseOrder (id, number, supplierId, at, status, total, note, userId) \
+         VALUES (?, ?, ?, ?, 'OPEN', ?, ?, ?)",
+    )
+    .bind(o.id.clone())
+    .bind(o.number.clone())
+    .bind(o.supplier_id.clone())
+    .bind(o.at.clone())
+    .bind(o.total)
+    .bind(o.note.clone())
+    .bind(o.user_id.clone())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for it in &payload.items {
+        sqlx::query(
+            "INSERT INTO PurchaseOrderItem (id, poId, productId, variantId, name, qty, unitName, unitFactor, unitCost, lineTotal) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(it.id.clone())
+        .bind(it.po_id.clone())
+        .bind(it.product_id.clone())
+        .bind(it.variant_id.clone())
+        .bind(it.name.clone())
+        .bind(it.qty)
+        .bind(it.unit_name.clone())
+        .bind(it.unit_factor)
+        .bind(it.unit_cost)
+        .bind(it.line_total)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---- Retur pembelian atomik: PurchaseReturn + items + movements(RETURN) + update HPP ----
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReturnIn {
+    id: String,
+    number: String,
+    supplier_id: Option<String>,
+    warehouse_id: String,
+    at: String,
+    total: i64,
+    note: Option<String>,
+    user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReturnItemIn {
+    id: String,
+    return_id: String,
+    product_id: String,
+    variant_id: String,
+    name: String,
+    qty: i64,
+    unit_name: String,
+    unit_factor: i64,
+    unit_cost: i64,
+    line_total: i64,
+    avg_cost_after: i64,
+}
+
+#[derive(Deserialize)]
+pub struct CreatePurchaseReturnPayload {
+    #[serde(rename = "return")]
+    ret: ReturnIn,
+    items: Vec<ReturnItemIn>,
+    movements: Vec<MovementIn>,
+    variant_costs: Vec<VariantCostIn>,
+}
+
+#[tauri::command]
+pub async fn create_purchase_return_tx(
+    db_instances: tauri::State<'_, DbInstances>,
+    payload: CreatePurchaseReturnPayload,
+) -> Result<(), String> {
+    let instances = db_instances.0.read().await;
+    let pool = match instances.get(DB_KEY) {
+        Some(DbPool::Sqlite(pool)) => pool,
+        _ => return Err("Database SQLite belum dimuat".into()),
+    };
+
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+    let r = &payload.ret;
+    sqlx::query(
+        "INSERT INTO PurchaseReturn (id, number, supplierId, warehouseId, at, status, total, note, userId) \
+         VALUES (?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?)",
+    )
+    .bind(r.id.clone())
+    .bind(r.number.clone())
+    .bind(r.supplier_id.clone())
+    .bind(r.warehouse_id.clone())
+    .bind(r.at.clone())
+    .bind(r.total)
+    .bind(r.note.clone())
+    .bind(r.user_id.clone())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for it in &payload.items {
+        sqlx::query(
+            "INSERT INTO PurchaseReturnItem (id, returnId, productId, variantId, name, qty, unitName, unitFactor, unitCost, lineTotal, avgCostAfter) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(it.id.clone())
+        .bind(it.return_id.clone())
+        .bind(it.product_id.clone())
+        .bind(it.variant_id.clone())
+        .bind(it.name.clone())
+        .bind(it.qty)
+        .bind(it.unit_name.clone())
+        .bind(it.unit_factor)
+        .bind(it.unit_cost)
+        .bind(it.line_total)
+        .bind(it.avg_cost_after)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    for m in &payload.movements {
+        sqlx::query(
+            "INSERT INTO StockMovement (id, productId, variantId, warehouseId, type, qty, ref, at, userId) \
+             VALUES (?, ?, ?, ?, 'RETURN', ?, ?, ?, ?)",
         )
         .bind(m.id.clone())
         .bind(m.product_id.clone())

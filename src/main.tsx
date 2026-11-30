@@ -11,6 +11,8 @@ import { Dashboard } from "@/features/home/Dashboard";
 import { KasirPage } from "@/features/pos/KasirPage";
 import { ProdukPage } from "@/features/produk/ProdukPage";
 import { StokPage } from "@/features/stok/StokPage";
+import { OpnamePage } from "@/features/opname/OpnamePage";
+import { TransferPage } from "@/features/transfer/TransferPage";
 import { PembelianPage } from "@/features/pembelian/PembelianPage";
 import { PengaturanPage } from "@/features/pengaturan/PengaturanPage";
 import { LaporanPage } from "@/features/laporan/LaporanPage";
@@ -51,6 +53,22 @@ const router = createHashRouter([
         element: (
           <Protected permission="produk.view">
             <StokPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/opname",
+        element: (
+          <Protected permission="produk.manage">
+            <OpnamePage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/transfer",
+        element: (
+          <Protected permission="produk.manage">
+            <TransferPage />
           </Protected>
         ),
       },

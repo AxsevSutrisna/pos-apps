@@ -79,6 +79,21 @@ export interface ProductUnit {
   isBase: boolean;
 }
 
+/** Kelompok pelanggan = tingkat harga (mis. Umum/Eceran, Grosir, Reseller). */
+export interface CustomerGroup {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  isActive: boolean;
+}
+
+/** Override harga jual untuk kombinasi (varian, grup, satuan). */
+export interface VariantPriceOverride {
+  groupId: string;
+  unitName: string;
+  price: number;
+}
+
 export interface Barcode {
   id: string;
   code: string;
@@ -91,7 +106,8 @@ export type StockMovementType =
   | "PURCHASE"
   | "ADJUSTMENT"
   | "RETURN"
-  | "OPNAME";
+  | "OPNAME"
+  | "TRANSFER";
 
 export interface StockMovement {
   id: string;
@@ -105,6 +121,17 @@ export interface StockMovement {
   userId: string | null;
 }
 
+/** Baris ringkas riwayat sesi stok opname. */
+export interface StockOpnameRow {
+  id: string;
+  number: string;
+  at: string;
+  note: string | null;
+  itemCount: number; // jumlah baris dihitung
+  changed: number; // baris dengan selisih ≠ 0
+  netDiff: number; // total selisih (satuan dasar, + lebih / - kurang)
+}
+
 /** Satu baris riwayat mutasi stok (untuk halaman Stok). qty dalam satuan dasar. */
 export interface StockLedgerRow {
   id: string;
@@ -112,10 +139,22 @@ export interface StockLedgerRow {
   productName: string;
   variantName: string;
   unitName: string; // satuan dasar produk
+  warehouseName: string | null; // gudang tempat pergerakan
   type: StockMovementType;
   qty: number; // + masuk, - keluar (satuan dasar)
   ref: string | null;
   userName: string | null;
+}
+
+/** Baris ringkas riwayat transfer antar gudang. */
+export interface StockTransferRow {
+  id: string;
+  number: string;
+  at: string;
+  fromName: string | null;
+  toName: string | null;
+  itemCount: number;
+  note: string | null;
 }
 
 export type PayMethod = "CASH" | "QRIS" | "CARD";
@@ -171,10 +210,11 @@ export interface VariantRow {
   unit: string; // satuan dari produk induk
   categoryName: string | null;
   costPrice: number;
-  sellPrice: number;
+  sellPrice: number; // harga retail per satuan dasar (fallback)
   taxRate: number;
   isActive: boolean;
   stock: number;
+  prices: VariantPriceOverride[]; // override harga grosir/reseller (kosong di hasil scan)
 }
 
 /** Produk beserta daftar variannya (halaman Produk — tampilan ter-grup). */
@@ -204,6 +244,44 @@ export interface PurchaseRow {
   supplierName: string | null;
   total: number; // pengeluaran riil (Rupiah)
   itemCount: number; // jumlah baris
+}
+
+export type PurchaseOrderStatus = "OPEN" | "RECEIVED" | "CANCELLED";
+
+/** Baris ringkas daftar pesanan pembelian (PO). */
+export interface PurchaseOrderRow {
+  id: string;
+  number: string;
+  at: string;
+  supplierName: string | null;
+  status: PurchaseOrderStatus;
+  total: number; // estimasi (Rupiah)
+  itemCount: number;
+}
+
+export interface PurchaseOrderItemRow {
+  id: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  qty: number;
+  unitName: string;
+  unitFactor: number;
+  unitCost: number; // estimasi per satuan beli
+  lineTotal: number;
+}
+
+/** PO lengkap dengan baris (untuk proses penerimaan). */
+export interface PurchaseOrderDetail {
+  id: string;
+  number: string;
+  at: string;
+  supplierId: string | null;
+  supplierName: string | null;
+  status: PurchaseOrderStatus;
+  note: string | null;
+  total: number;
+  items: PurchaseOrderItemRow[];
 }
 
 export interface StoreInfo {

@@ -9,27 +9,41 @@
 import Database from "@tauri-apps/plugin-sql";
 import { invoke } from "@tauri-apps/api/core";
 import { calcTotals, changeFor, lineTotal } from "@/domain/cart";
-import { invoiceNumber, purchaseNumber } from "@/domain/format";
+import {
+  invoiceNumber,
+  opnameNumber,
+  purchaseNumber,
+  purchaseOrderNumber,
+  purchaseReturnNumber,
+  transferNumber,
+} from "@/domain/format";
 import { buildSalesReport } from "@/domain/report";
 import { hashPin, verifyPin } from "@/services/pin";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
+  CustomerGroup,
   PayMethod,
   Permission,
   PrinterConfig,
   ProductWithVariants,
+  PurchaseOrderDetail,
+  PurchaseOrderRow,
   PurchaseRow,
   SalesReport,
   StockLedgerRow,
+  StockOpnameRow,
+  StockTransferRow,
   StoreInfo,
   Supplier,
   User,
   VariantRow,
+  Warehouse,
 } from "@/domain/types";
 import type {
   CreatePurchaseInput,
   CreateSaleInput,
+  CreateTransferInput,
   NewProductInput,
   NewUserInput,
   NewVariantInput,
@@ -79,6 +93,7 @@ function toVariantRow(r: VariantDbRow): VariantRow {
     taxRate: r.taxRate,
     isActive: !!r.isActive,
     stock: r.stock,
+    prices: [],
   };
 }
 
@@ -231,6 +246,7 @@ export async function createSqliteRepo(): Promise<Repo> {
          ORDER BY p.name, v.name`,
       );
       const byProduct = new Map<string, ProductWithVariants>();
+      const variantById = new Map<string, VariantRow>();
       for (const r of rows) {
         let prod = byProduct.get(r.productId);
         if (!prod) {
@@ -245,7 +261,20 @@ export async function createSqliteRepo(): Promise<Repo> {
           };
           byProduct.set(r.productId, prod);
         }
-        prod.variants.push(toVariantRow(r));
+        const vr = toVariantRow(r);
+        prod.variants.push(vr);
+        variantById.set(vr.id, vr);
+      }
+      // Override harga grosir/reseller per varian.
+      const priceRows = await db.select<
+        { variantId: string; groupId: string; unitName: string; price: number }[]
+      >("SELECT variantId, groupId, unitName, price FROM VariantPrice");
+      for (const pr of priceRows) {
+        variantById.get(pr.variantId)?.prices.push({
+          groupId: pr.groupId,
+          unitName: pr.unitName,
+          price: pr.price,
+        });
       }
       // Satuan per produk (1 query terpisah agar tak menggandakan baris varian).
       const unitRows = await db.select<
@@ -454,12 +483,298 @@ export async function createSqliteRepo(): Promise<Repo> {
                 p.name AS productName,
                 COALESCE(v.name, '—') AS variantName,
                 p.unit AS unitName,
+                w.name AS warehouseName,
                 u.name AS userName
          FROM StockMovement m
          JOIN Product p ON p.id = m.productId
          LEFT JOIN ProductVariant v ON v.id = m.variantId
+         LEFT JOIN Warehouse w ON w.id = m.warehouseId
          LEFT JOIN User u ON u.id = m.userId
          ORDER BY m.at DESC, m.rowid DESC
+         LIMIT $1`,
+        [Math.max(1, Math.round(limit))],
+      );
+    },
+
+    async listWarehouses(): Promise<Warehouse[]> {
+      const rows = await db.select<
+        { id: string; name: string; isDefault: number; isActive: number }[]
+      >("SELECT id, name, isDefault, isActive FROM Warehouse WHERE isActive = 1 ORDER BY isDefault DESC, name");
+      return rows.map((r) => ({ ...r, isDefault: !!r.isDefault, isActive: !!r.isActive }));
+    },
+
+    async createWarehouse(name: string): Promise<string> {
+      const n = name.trim();
+      if (!n) throw new Error("Nama gudang wajib diisi");
+      const dup = await db.select<{ id: string }[]>(
+        "SELECT id FROM Warehouse WHERE lower(name) = lower($1)",
+        [n],
+      );
+      if (dup[0]) throw new Error(`Gudang "${n}" sudah ada`);
+      const id = uid();
+      await db.execute(
+        "INSERT INTO Warehouse (id, name, isDefault, isActive, createdAt) VALUES ($1, $2, 0, 1, $3)",
+        [id, n, nowIso()],
+      );
+      return id;
+    },
+
+    async stockByWarehouse(warehouseId: string): Promise<{ variantId: string; stock: number }[]> {
+      return db.select<{ variantId: string; stock: number }[]>(
+        `SELECT variantId, COALESCE(SUM(qty), 0) AS stock
+         FROM StockMovement WHERE warehouseId = $1 AND variantId IS NOT NULL
+         GROUP BY variantId`,
+        [warehouseId],
+      );
+    },
+
+    async createTransfer(input: CreateTransferInput): Promise<{ id: string; number: string }> {
+      const { fromWarehouseId, toWarehouseId } = input;
+      if (!fromWarehouseId || !toWarehouseId)
+        throw new Error("Pilih gudang asal & tujuan");
+      if (fromWarehouseId === toWarehouseId)
+        throw new Error("Gudang asal & tujuan harus berbeda");
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang dipindah");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error("Jumlah pindah harus lebih dari 0");
+      }
+
+      const variantIds = [...new Set(lines.map((l) => l.variantId))];
+      const ph = variantIds.map((_, i) => `$${i + 1}`).join(", ");
+      const rows = await db.select<
+        { id: string; productId: string; productName: string; variantName: string }[]
+      >(
+        `SELECT v.id, v.productId, p.name AS productName, v.name AS variantName
+         FROM ProductVariant v JOIN Product p ON p.id = v.productId
+         WHERE v.id IN (${ph})`,
+        variantIds,
+      );
+      const info = new Map(rows.map((r) => [r.id, r]));
+      // Saldo gudang asal per varian (satuan dasar).
+      const srcRows = await db.select<{ variantId: string; stock: number }[]>(
+        `SELECT variantId, COALESCE(SUM(qty), 0) AS stock
+         FROM StockMovement
+         WHERE warehouseId = $1 AND variantId IN (${variantIds.map((_, i) => `$${i + 2}`).join(", ")})
+         GROUP BY variantId`,
+        [fromWarehouseId, ...variantIds],
+      );
+      const srcStock = new Map(srcRows.map((r) => [r.variantId, r.stock]));
+
+      // Validasi: total pindah per varian ≤ saldo gudang asal.
+      const need = new Map<string, number>();
+      for (const l of lines)
+        need.set(l.variantId, (need.get(l.variantId) ?? 0) + l.qty * (l.unitFactor || 1));
+      const shortages: string[] = [];
+      for (const [vid, q] of need) {
+        const have = srcStock.get(vid) ?? 0;
+        if (q > have) {
+          const r = info.get(vid);
+          shortages.push(`${r?.productName ?? vid} (pindah ${q}, tersedia ${have})`);
+        }
+      }
+      if (shortages.length)
+        throw new Error(`Stok gudang asal tidak cukup: ${shortages.join("; ")}`);
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).toISOString();
+      const cnt = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM StockTransfer WHERE at >= $1",
+        [startOfDay],
+      );
+      const number = transferNumber(now, (cnt[0]?.c ?? 0) + 1);
+      const transferId = uid();
+      const userId = input.userId ?? null;
+
+      const itemRows: Record<string, unknown>[] = [];
+      const movementRows: Record<string, unknown>[] = [];
+      for (const l of lines) {
+        const r = info.get(l.variantId);
+        if (!r) throw new Error("Varian tidak ditemukan");
+        const factor = l.unitFactor || 1;
+        const baseQty = l.qty * factor;
+        const name =
+          r.variantName && r.variantName !== "Default"
+            ? `${r.productName} – ${r.variantName}`
+            : r.productName;
+        itemRows.push({
+          id: uid(),
+          transferId,
+          productId: r.productId,
+          variantId: l.variantId,
+          name,
+          qty: l.qty,
+          unitName: l.unitName,
+          unitFactor: factor,
+          baseQty,
+        });
+        movementRows.push({
+          id: uid(),
+          productId: r.productId,
+          variantId: l.variantId,
+          warehouseId: fromWarehouseId,
+          qty: -baseQty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+        movementRows.push({
+          id: uid(),
+          productId: r.productId,
+          variantId: l.variantId,
+          warehouseId: toWarehouseId,
+          qty: baseQty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+      }
+
+      await invoke("create_transfer_tx", {
+        payload: {
+          transfer: {
+            id: transferId,
+            number,
+            fromWarehouseId,
+            toWarehouseId,
+            at: iso,
+            note: input.note ?? null,
+            userId,
+          },
+          items: itemRows,
+          movements: movementRows,
+        },
+      });
+      return { id: transferId, number };
+    },
+
+    async listTransfers(limit = 100): Promise<StockTransferRow[]> {
+      return db.select<StockTransferRow[]>(
+        `SELECT t.id, t.number, t.at, t.note,
+                wf.name AS fromName, wt.name AS toName,
+                (SELECT COUNT(*) FROM StockTransferItem i WHERE i.transferId = t.id) AS itemCount
+         FROM StockTransfer t
+         LEFT JOIN Warehouse wf ON wf.id = t.fromWarehouseId
+         LEFT JOIN Warehouse wt ON wt.id = t.toWarehouseId
+         ORDER BY t.at DESC
+         LIMIT $1`,
+        [Math.max(1, Math.round(limit))],
+      );
+    },
+
+    async postOpname(input): Promise<{ id: string; number: string; changed: number }> {
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang dihitung");
+      for (const l of lines) {
+        if (!Number.isFinite(l.countedQty) || l.countedQty < 0)
+          throw new Error("Jumlah hitung tidak valid");
+      }
+      const variantIds = [...new Set(lines.map((l) => l.variantId))];
+      const ph = variantIds.map((_, i) => `$${i + 1}`).join(", ");
+      const rows = await db.select<
+        {
+          id: string;
+          productId: string;
+          productName: string;
+          variantName: string;
+          unit: string;
+          stock: number;
+        }[]
+      >(
+        `SELECT v.id, v.productId, p.name AS productName, v.name AS variantName, p.unit,
+                COALESCE(SUM(m.qty), 0) AS stock
+         FROM ProductVariant v
+         JOIN Product p ON p.id = v.productId
+         LEFT JOIN StockMovement m ON m.variantId = v.id
+         WHERE v.id IN (${ph})
+         GROUP BY v.id, v.productId, p.name, v.name, p.unit`,
+        variantIds,
+      );
+      const info = new Map(rows.map((r) => [r.id, r]));
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).toISOString();
+      const cnt = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM StockOpname WHERE at >= $1",
+        [startOfDay],
+      );
+      const number = opnameNumber(now, (cnt[0]?.c ?? 0) + 1);
+      const opnameId = uid();
+      const userId = input.userId ?? null;
+
+      const itemRows: Record<string, unknown>[] = [];
+      const movementRows: Record<string, unknown>[] = [];
+      for (const l of lines) {
+        const r = info.get(l.variantId);
+        if (!r) throw new Error("Varian tidak ditemukan");
+        const counted = Math.round(l.countedQty);
+        const systemQty = r.stock;
+        const diff = counted - systemQty;
+        const name =
+          r.variantName && r.variantName !== "Default"
+            ? `${r.productName} – ${r.variantName}`
+            : r.productName;
+        itemRows.push({
+          id: uid(),
+          opnameId,
+          productId: r.productId,
+          variantId: l.variantId,
+          name,
+          unitName: r.unit,
+          systemQty,
+          countedQty: counted,
+          diff,
+        });
+        if (diff !== 0) {
+          movementRows.push({
+            id: uid(),
+            productId: r.productId,
+            variantId: l.variantId,
+            warehouseId: DEFAULT_WAREHOUSE_ID,
+            qty: diff,
+            ref: number,
+            at: iso,
+            userId,
+          });
+        }
+      }
+
+      await invoke("post_opname_tx", {
+        payload: {
+          opname: {
+            id: opnameId,
+            number,
+            warehouseId: DEFAULT_WAREHOUSE_ID,
+            at: iso,
+            note: input.note ?? null,
+            userId,
+          },
+          items: itemRows,
+          movements: movementRows,
+        },
+      });
+      return { id: opnameId, number, changed: movementRows.length };
+    },
+
+    async listOpnames(limit = 100): Promise<StockOpnameRow[]> {
+      return db.select<StockOpnameRow[]>(
+        `SELECT o.id, o.number, o.at, o.note,
+                (SELECT COUNT(*) FROM StockOpnameItem i WHERE i.opnameId = o.id) AS itemCount,
+                (SELECT COUNT(*) FROM StockOpnameItem i WHERE i.opnameId = o.id AND i.diff <> 0) AS changed,
+                (SELECT COALESCE(SUM(diff), 0) FROM StockOpnameItem i WHERE i.opnameId = o.id) AS netDiff
+         FROM StockOpname o
+         ORDER BY o.at DESC
          LIMIT $1`,
         [Math.max(1, Math.round(limit))],
       );
@@ -498,6 +813,47 @@ export async function createSqliteRepo(): Promise<Repo> {
       if (rows[0].isBase) throw new Error("Satuan dasar tidak dapat dihapus");
       // SaleItem menyimpan snapshot satuan (bukan FK) → histori aman.
       await db.execute("DELETE FROM ProductUnit WHERE id = $1", [id]);
+    },
+
+    async listCustomerGroups(): Promise<CustomerGroup[]> {
+      const rows = await db.select<
+        { id: string; name: string; isDefault: number; isActive: number }[]
+      >("SELECT id, name, isDefault, isActive FROM CustomerGroup WHERE isActive = 1 ORDER BY isDefault DESC, name");
+      return rows.map((r) => ({ ...r, isDefault: !!r.isDefault, isActive: !!r.isActive }));
+    },
+
+    async createCustomerGroup(name: string): Promise<string> {
+      const n = name.trim();
+      if (!n) throw new Error("Nama grup wajib diisi");
+      const dup = await db.select<{ id: string }[]>(
+        "SELECT id FROM CustomerGroup WHERE lower(name) = lower($1)",
+        [n],
+      );
+      if (dup[0]) throw new Error(`Grup "${n}" sudah ada`);
+      const id = uid();
+      await db.execute(
+        "INSERT INTO CustomerGroup (id, name, isDefault, isActive, createdAt) VALUES ($1, $2, 0, 1, $3)",
+        [id, n, nowIso()],
+      );
+      return id;
+    },
+
+    async setVariantPrices(variantId, prices): Promise<void> {
+      const v = await db.select<{ id: string }[]>(
+        "SELECT id FROM ProductVariant WHERE id = $1",
+        [variantId],
+      );
+      if (!v[0]) throw new Error("Varian tidak ditemukan");
+      // Ganti seluruh override varian ini (editor mengirim set lengkap).
+      await db.execute("DELETE FROM VariantPrice WHERE variantId = $1", [variantId]);
+      for (const p of prices) {
+        const price = Math.round(p.price);
+        if (!Number.isFinite(price) || price < 0) continue;
+        await db.execute(
+          "INSERT INTO VariantPrice (id, variantId, groupId, unitName, price, createdAt) VALUES ($1, $2, $3, $4, $5, $6)",
+          [uid(), variantId, p.groupId, p.unitName, price, nowIso()],
+        );
+      }
     },
 
     async createSale(input: CreateSaleInput): Promise<SaleWithItems> {
@@ -806,6 +1162,7 @@ export async function createSqliteRepo(): Promise<Repo> {
             total,
             note: input.note ?? null,
             userId,
+            poId: input.purchaseOrderId ?? null,
           },
           items: itemRows,
           movements: movementRows,
@@ -831,11 +1188,283 @@ export async function createSqliteRepo(): Promise<Repo> {
     },
 
     async purchasesTotal(fromISO: string, toISO: string): Promise<number> {
-      const r = await db.select<{ total: number }[]>(
+      const p = await db.select<{ total: number }[]>(
         "SELECT COALESCE(SUM(total), 0) AS total FROM Purchase WHERE at >= $1 AND at <= $2 AND status = 'COMPLETED'",
         [fromISO, toISO],
       );
-      return r[0]?.total ?? 0;
+      const r = await db.select<{ total: number }[]>(
+        "SELECT COALESCE(SUM(total), 0) AS total FROM PurchaseReturn WHERE at >= $1 AND at <= $2 AND status = 'COMPLETED'",
+        [fromISO, toISO],
+      );
+      return (p[0]?.total ?? 0) - (r[0]?.total ?? 0); // neto (pembelian − retur)
+    },
+
+    async createPurchaseReturn(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }> {
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang diretur");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error("Jumlah retur harus lebih dari 0");
+        if (!Number.isFinite(l.unitCost) || l.unitCost < 0)
+          throw new Error("Biaya retur tidak valid");
+      }
+
+      const variantIds = [...new Set(lines.map((l) => l.variantId))];
+      const ph = variantIds.map((_, i) => `$${i + 1}`).join(", ");
+      const rows = await db.select<
+        {
+          id: string;
+          productId: string;
+          productName: string;
+          variantName: string;
+          costPrice: number;
+          stock: number;
+        }[]
+      >(
+        `SELECT v.id, v.productId, p.name AS productName, v.name AS variantName,
+                v.costPrice, COALESCE(SUM(m.qty), 0) AS stock
+         FROM ProductVariant v
+         JOIN Product p ON p.id = v.productId
+         LEFT JOIN StockMovement m ON m.variantId = v.id
+         WHERE v.id IN (${ph})
+         GROUP BY v.id, v.productId, p.name, v.name, v.costPrice`,
+        variantIds,
+      );
+      const info = new Map(rows.map((r) => [r.id, r]));
+      const running = new Map<string, { stock: number; cost: number; productId: string; name: string }>();
+      for (const vid of variantIds) {
+        const r = info.get(vid);
+        if (!r) throw new Error("Varian tidak ditemukan");
+        const name =
+          r.variantName && r.variantName !== "Default"
+            ? `${r.productName} – ${r.variantName}`
+            : r.productName;
+        running.set(vid, { stock: r.stock, cost: r.costPrice, productId: r.productId, name });
+      }
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).toISOString();
+      const cnt = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM PurchaseReturn WHERE at >= $1",
+        [startOfDay],
+      );
+      const number = purchaseReturnNumber(now, (cnt[0]?.c ?? 0) + 1);
+      const returnId = uid();
+      const userId = input.userId ?? null;
+
+      let total = 0;
+      const itemRows: Record<string, unknown>[] = [];
+      const movementRows: Record<string, unknown>[] = [];
+      const shortages: string[] = [];
+      for (const l of lines) {
+        const factor = l.unitFactor || 1;
+        const baseQty = l.qty * factor;
+        const costPerBase = Math.round(l.unitCost / factor);
+        const lineTotal = l.unitCost * l.qty;
+        total += lineTotal;
+        const run = running.get(l.variantId)!;
+        if (baseQty > run.stock) {
+          shortages.push(`${run.name} (retur ${baseQty}, stok ${run.stock})`);
+          continue;
+        }
+        const newStock = run.stock - baseQty;
+        // Rata-rata bergerak arus-keluar; biaya retur = HPP → HPP tetap.
+        const newCost =
+          newStock > 0
+            ? Math.max(0, Math.round((run.stock * run.cost - baseQty * costPerBase) / newStock))
+            : run.cost;
+        run.stock = newStock;
+        run.cost = newCost;
+        itemRows.push({
+          id: uid(),
+          returnId,
+          productId: run.productId,
+          variantId: l.variantId,
+          name: run.name,
+          qty: l.qty,
+          unitName: l.unitName,
+          unitFactor: factor,
+          unitCost: l.unitCost,
+          lineTotal,
+          avgCostAfter: newCost,
+        });
+        movementRows.push({
+          id: uid(),
+          productId: run.productId,
+          variantId: l.variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
+          qty: -baseQty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+      }
+      if (shortages.length)
+        throw new Error(`Stok tidak cukup untuk retur: ${shortages.join("; ")}`);
+
+      const variantCosts = [...running.entries()].map(([variantId, r]) => ({
+        variantId,
+        costPrice: r.cost,
+      }));
+
+      await invoke("create_purchase_return_tx", {
+        payload: {
+          return: {
+            id: returnId,
+            number,
+            supplierId: input.supplierId ?? null,
+            warehouseId: DEFAULT_WAREHOUSE_ID,
+            at: iso,
+            total,
+            note: input.note ?? null,
+            userId,
+          },
+          items: itemRows,
+          movements: movementRows,
+          variantCosts,
+        },
+      });
+      return { id: returnId, number, total };
+    },
+
+    async listPurchaseReturns(limit = 100): Promise<PurchaseRow[]> {
+      return db.select<PurchaseRow[]>(
+        `SELECT r.id, r.number, r.at, r.total,
+                s.name AS supplierName,
+                (SELECT COUNT(*) FROM PurchaseReturnItem i WHERE i.returnId = r.id) AS itemCount
+         FROM PurchaseReturn r
+         LEFT JOIN Supplier s ON s.id = r.supplierId
+         WHERE r.status = 'COMPLETED'
+         ORDER BY r.at DESC
+         LIMIT $1`,
+        [Math.max(1, Math.round(limit))],
+      );
+    },
+
+    async createPurchaseOrder(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }> {
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang di pesanan");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0)
+          throw new Error("Jumlah pesan harus lebih dari 0");
+        if (!Number.isFinite(l.unitCost) || l.unitCost < 0)
+          throw new Error("Harga estimasi tidak valid");
+      }
+      const variantIds = [...new Set(lines.map((l) => l.variantId))];
+      const ph = variantIds.map((_, i) => `$${i + 1}`).join(", ");
+      const rows = await db.select<
+        { id: string; productId: string; productName: string; variantName: string }[]
+      >(
+        `SELECT v.id, v.productId, p.name AS productName, v.name AS variantName
+         FROM ProductVariant v JOIN Product p ON p.id = v.productId
+         WHERE v.id IN (${ph})`,
+        variantIds,
+      );
+      const info = new Map(rows.map((r) => [r.id, r]));
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).toISOString();
+      const cnt = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM PurchaseOrder WHERE at >= $1",
+        [startOfDay],
+      );
+      const number = purchaseOrderNumber(now, (cnt[0]?.c ?? 0) + 1);
+      const poId = uid();
+      const userId = input.userId ?? null;
+
+      let total = 0;
+      const itemRows: Record<string, unknown>[] = [];
+      for (const l of lines) {
+        const r = info.get(l.variantId);
+        if (!r) throw new Error("Varian tidak ditemukan");
+        const factor = l.unitFactor || 1;
+        const lineTotal = l.unitCost * l.qty;
+        total += lineTotal;
+        const name =
+          r.variantName && r.variantName !== "Default"
+            ? `${r.productName} – ${r.variantName}`
+            : r.productName;
+        itemRows.push({
+          id: uid(),
+          poId,
+          productId: r.productId,
+          variantId: l.variantId,
+          name,
+          qty: l.qty,
+          unitName: l.unitName,
+          unitFactor: factor,
+          unitCost: l.unitCost,
+          lineTotal,
+        });
+      }
+
+      await invoke("create_purchase_order_tx", {
+        payload: {
+          order: {
+            id: poId,
+            number,
+            supplierId: input.supplierId ?? null,
+            at: iso,
+            total,
+            note: input.note ?? null,
+            userId,
+          },
+          items: itemRows,
+        },
+      });
+      return { id: poId, number, total };
+    },
+
+    async listPurchaseOrders(limit = 100): Promise<PurchaseOrderRow[]> {
+      return db.select<PurchaseOrderRow[]>(
+        `SELECT po.id, po.number, po.at, po.status, po.total,
+                s.name AS supplierName,
+                (SELECT COUNT(*) FROM PurchaseOrderItem i WHERE i.poId = po.id) AS itemCount
+         FROM PurchaseOrder po
+         LEFT JOIN Supplier s ON s.id = po.supplierId
+         ORDER BY po.at DESC
+         LIMIT $1`,
+        [Math.max(1, Math.round(limit))],
+      );
+    },
+
+    async getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null> {
+      const h = await db.select<Omit<PurchaseOrderDetail, "items">[]>(
+        `SELECT po.id, po.number, po.at, po.supplierId, s.name AS supplierName,
+                po.status, po.note, po.total
+         FROM PurchaseOrder po
+         LEFT JOIN Supplier s ON s.id = po.supplierId
+         WHERE po.id = $1`,
+        [id],
+      );
+      if (!h[0]) return null;
+      const items = await db.select<PurchaseOrderDetail["items"]>(
+        `SELECT id, productId, variantId, name, qty, unitName, unitFactor, unitCost, lineTotal
+         FROM PurchaseOrderItem WHERE poId = $1`,
+        [id],
+      );
+      return { ...h[0], items };
+    },
+
+    async cancelPurchaseOrder(id: string): Promise<void> {
+      const r = await db.select<{ status: string }[]>(
+        "SELECT status FROM PurchaseOrder WHERE id = $1",
+        [id],
+      );
+      if (!r[0]) throw new Error("PO tidak ditemukan");
+      if (r[0].status !== "OPEN")
+        throw new Error("Hanya PO berstatus OPEN yang bisa dibatalkan");
+      await db.execute("UPDATE PurchaseOrder SET status = 'CANCELLED' WHERE id = $1", [id]);
     },
 
     async getStore(): Promise<StoreInfo> {
