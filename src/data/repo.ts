@@ -4,6 +4,8 @@
 
 import type { CartLine } from "@/domain/cart";
 import type {
+  Barcode,
+  Category,
   CustomerGroup,
   PayMethod,
   Permission,
@@ -34,6 +36,35 @@ export interface NewProductInput {
   sellPrice: number;
   barcode?: string;
   openingStock?: number;
+  minStock?: number;
+}
+
+/** Perubahan produk induk (field yang di-undefined tidak diubah). */
+export interface UpdateProductInput {
+  id: string;
+  name?: string;
+  categoryId?: string | null; // null = tanpa kategori
+  unit?: string;
+  isActive?: boolean;
+}
+
+/** Spesifikasi satu varian untuk pembuatan produk sekaligus (form detail/generator). */
+export interface NewVariantSpec {
+  name: string;
+  sku?: string;
+  barcode?: string;
+  costPrice: number;
+  sellPrice: number;
+  openingStock?: number;
+  minStock?: number;
+}
+
+/** Buat produk + beberapa varian sekaligus (tanpa memaksa varian "Default"). */
+export interface CreateProductFullInput {
+  name: string;
+  categoryName?: string;
+  unit?: string;
+  variants: NewVariantSpec[]; // minimal 1
 }
 
 /** Varian baru di bawah sebuah produk. */
@@ -44,6 +75,7 @@ export interface NewVariantInput {
   costPrice: number;
   sellPrice: number;
   openingStock?: number;
+  minStock?: number;
 }
 
 /** Perubahan varian (field yang di-undefined tidak diubah). */
@@ -55,6 +87,7 @@ export interface UpdateVariantInput {
   costPrice?: number;
   sellPrice?: number;
   isActive?: boolean;
+  minStock?: number;
 }
 
 export interface PaymentInput {
@@ -153,12 +186,24 @@ export interface UpdateUserInput {
 
 export interface Repo {
   createProduct(input: NewProductInput): Promise<string>;
+  createProductWithVariants(input: CreateProductFullInput): Promise<string>;
+  updateProduct(input: UpdateProductInput): Promise<void>;
+  // Kategori (entitas terkelola)
+  listCategories(): Promise<Category[]>;
+  createCategory(name: string): Promise<string>;
+  updateCategory(id: string, name: string): Promise<void>;
+  deleteCategory(id: string): Promise<void>;
   // --- Varian (fondasi P1 multi-varian) ---
   listCatalog(): Promise<ProductWithVariants[]>;
   findVariantByCode(code: string): Promise<VariantRow | null>;
   createVariant(productId: string, input: NewVariantInput): Promise<string>;
   updateVariant(input: UpdateVariantInput): Promise<void>;
+  /** Arsipkan varian (soft-delete bila sudah dipakai; hapus bila belum). */
   deleteVariant(id: string): Promise<void>;
+  // Barcode ganda per varian (1 varian bisa punya >1 barcode).
+  listVariantBarcodes(variantId: string): Promise<Barcode[]>;
+  addVariantBarcode(variantId: string, code: string): Promise<string>;
+  removeVariantBarcode(id: string): Promise<void>;
   adjustVariantStock(variantId: string, delta: number, note?: string): Promise<void>;
   listStockLedger(limit?: number): Promise<StockLedgerRow[]>;
   // Stok opname (hitung fisik → posting selisih)

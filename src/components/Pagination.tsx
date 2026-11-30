@@ -8,6 +8,8 @@ export function Pagination({
   total,
   pageSize,
   onPage,
+  onPageSize,
+  pageSizeOptions = [10, 25, 50, 100],
   unit = "item",
 }: {
   page: number;
@@ -15,6 +17,9 @@ export function Pagination({
   total: number;
   pageSize: number;
   onPage: (page: number) => void;
+  /** Bila diberikan, tampilkan pemilih "Tampilkan N baris". */
+  onPageSize?: (size: number) => void;
+  pageSizeOptions?: number[];
   unit?: string;
 }) {
   if (total === 0) return null;
@@ -23,10 +28,30 @@ export function Pagination({
 
   return (
     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-      <p className="text-xs text-ink-muted tabular-nums">
-        Menampilkan <b className="text-ink">{from}</b>–<b className="text-ink">{to}</b> dari{" "}
-        <b className="text-ink">{total}</b> {unit}
-      </p>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="text-xs text-ink-muted tabular-nums">
+          Menampilkan <b className="text-ink">{from}</b>–<b className="text-ink">{to}</b> dari{" "}
+          <b className="text-ink">{total}</b> {unit}
+        </p>
+        {onPageSize && (
+          <label className="flex items-center gap-1.5 text-xs text-ink-muted">
+            <span>Tampilkan</span>
+            <select
+              value={pageSize}
+              onChange={(e) => onPageSize(Number(e.target.value))}
+              aria-label="Jumlah baris per halaman"
+              className="rounded-lg border border-line bg-subtle px-2 py-1 text-xs text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+            >
+              {pageSizeOptions.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <span>baris</span>
+          </label>
+        )}
+      </div>
 
       {pageCount > 1 && (
         <div className="flex items-center gap-1">

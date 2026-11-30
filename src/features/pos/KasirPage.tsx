@@ -8,6 +8,7 @@ import { useAsyncData } from "@/hooks/useAsyncData";
 import { useAuth } from "@/app/auth";
 import { resolveUnitPrice } from "@/domain/pricing";
 import type { PayMethod, VariantRow } from "@/domain/types";
+import { MinusIcon, PlusIcon } from "@/components";
 import { ProductGrid } from "./ProductGrid";
 import { PaymentDialog, type SaleResult } from "./PaymentDialog";
 
@@ -353,23 +354,23 @@ export function KasirPage() {
                     </div>
                     <div className="flex items-center gap-1">
                       <QtyBtn onClick={() => setQty(key, l.qty - 1)} label="Kurangi">
-                        −
+                        <MinusIcon className="h-5 w-5" />
                       </QtyBtn>
                       <input
                         value={l.qty}
                         onChange={(e) => setQty(key, parseInt(e.target.value) || 0)}
                         inputMode="numeric"
                         aria-label={`Jumlah ${l.name}`}
-                        className="h-9 w-11 rounded-lg border border-line bg-subtle text-center text-sm tabular-nums text-ink outline-none focus:border-brand-500 focus:bg-card"
+                        className="h-11 w-12 rounded-lg border border-line bg-subtle text-center text-sm tabular-nums text-ink outline-none focus:border-brand-500 focus:bg-card"
                       />
                       <QtyBtn onClick={() => setQty(key, l.qty + 1)} label="Tambah">
-                        +
+                        <PlusIcon className="h-5 w-5" />
                       </QtyBtn>
                     </div>
                     <button
                       onClick={() => setQty(key, 0)}
                       aria-label={`Hapus ${l.name}`}
-                      className="rounded-lg p-1.5 text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
                     >
                       <TrashIcon />
                     </button>
@@ -477,7 +478,7 @@ function QtyBtn({
     <button
       onClick={onClick}
       aria-label={label}
-      className="h-9 w-9 rounded-lg border border-line text-lg leading-none transition hover:bg-subtle"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line text-ink-muted transition hover:bg-subtle hover:text-ink"
     >
       {children}
     </button>

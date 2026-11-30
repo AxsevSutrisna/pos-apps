@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
+import { useClientPagination } from "@/hooks/useClientPagination";
 import { formatRupiah } from "@/domain/format";
 import type { StockMovementType } from "@/domain/types";
 import { Pagination } from "@/components";
-
-const PAGE_SIZE = 15;
 
 const TYPE_LABEL: Record<StockMovementType, string> = {
   SALE: "Penjualan",
@@ -47,9 +46,6 @@ export function StokPage() {
 
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | StockMovementType>("all");
-  const [page, setPage] = useState(1);
-
-  useEffect(() => setPage(1), [query, typeFilter]);
 
   // Ringkasan stok dari katalog (agregat varian).
   const summary = useMemo(() => {
@@ -63,7 +59,7 @@ export function StokPage() {
         variantCount += 1;
         capital += v.costPrice * Math.max(0, v.stock);
         if (v.stock <= 0) out += 1;
-        else if (v.stock <= 5) low += 1;
+        else if (v.stock <= v.minStock) low += 1;
       }
     }
     return { variantCount, capital, low, out };
@@ -82,9 +78,8 @@ export function StokPage() {
     });
   }, [ledger, query, typeFilter]);
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const safePage = Math.min(page, pageCount);
-  const rows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const { pageRows: rows, page, setPage, pageCount, pageSize, setPageSize, total } =
+    useClientPagination(filtered, `${query}|${typeFilter}`, 25);
 
   return (
     <div className="min-h-full">
@@ -126,9 +121,9 @@ export function StokPage() {
         </div>
 
         {/* Ledger */}
-        <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+        <div className="max-h-[70vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[720px] text-sm">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-card">
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                 <th className="px-4 py-3 font-semibold">Waktu</th>
                 <th className="px-4 py-3 font-semibold">Produk / Varian</th>
@@ -192,11 +187,12 @@ export function StokPage() {
         </div>
 
         <Pagination
-          page={safePage}
+          page={page}
           pageCount={pageCount}
-          total={filtered.length}
-          pageSize={PAGE_SIZE}
+          total={total}
+          pageSize={pageSize}
           onPage={setPage}
+          onPageSize={setPageSize}
           unit="mutasi"
         />
       </div>

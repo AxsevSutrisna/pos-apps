@@ -1,34 +1,104 @@
-import { useState, type ComponentType } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useEffect, useState, type ComponentType } from "react";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./auth";
 
 const COLLAPSE_KEY = "pos.sidebar.collapsed";
+const GROUPS_KEY = "pos.sidebar.groups";
 
-type NavItem = {
+type IconCmp = ComponentType<{ className?: string }>;
+
+type NavLeafItem = {
   to: string;
   label: string;
-  Icon: ComponentType<{ className?: string }>;
+  Icon: IconCmp;
   permission?: string;
   end?: boolean;
 };
+type NavGroup = {
+  id: string;
+  label: string;
+  Icon: IconCmp;
+  children: NavLeafItem[];
+};
+/** Node navigasi: item langsung, atau grup yang bisa dibuka/tutup. */
+type NavNode = ({ kind: "item" } & NavLeafItem) | ({ kind: "group" } & NavGroup);
 
-const NAV: NavItem[] = [
-  { to: "/", label: "Beranda", Icon: HomeIcon, end: true },
-  { to: "/kasir", label: "Kasir / POS", Icon: CartIcon, permission: "pos.use" },
-  { to: "/produk", label: "Produk & Stok", Icon: BoxIcon, permission: "produk.view" },
-  { to: "/stok", label: "Stok & Mutasi", Icon: LayersIcon, permission: "produk.view" },
-  { to: "/opname", label: "Stok Opname", Icon: ClipboardIcon, permission: "produk.manage" },
-  { to: "/transfer", label: "Transfer Gudang", Icon: SwapIcon, permission: "produk.manage" },
-  { to: "/pembelian", label: "Pembelian", Icon: TruckIcon, permission: "pembelian.manage" },
-  { to: "/laporan", label: "Laporan", Icon: ChartIcon, permission: "laporan.view" },
-  { to: "/pengaturan", label: "Pengaturan", Icon: GearIcon, permission: "pengaturan.manage" },
-  { to: "/pengguna", label: "Pengguna", Icon: UsersIcon, permission: "users.manage" },
-  { to: "/peran", label: "Peran & Hak Akses", Icon: ShieldIcon, permission: "roles.manage" },
+const NAV: NavNode[] = [
+  { kind: "item", to: "/", label: "Beranda", Icon: HomeIcon, end: true },
+  { kind: "item", to: "/kasir", label: "Kasir / POS", Icon: CartIcon, permission: "pos.use" },
+  {
+    kind: "group",
+    id: "inventori",
+    label: "Inventori",
+    Icon: WarehouseIcon,
+    children: [
+      { to: "/produk", label: "Produk & Stok", Icon: BoxIcon, permission: "produk.view" },
+      { to: "/stok", label: "Stok & Mutasi", Icon: LayersIcon, permission: "produk.view" },
+      { to: "/reorder", label: "Perlu Dipesan", Icon: AlertIcon, permission: "produk.view" },
+      { to: "/opname", label: "Stok Opname", Icon: ClipboardIcon, permission: "produk.manage" },
+      { to: "/transfer", label: "Transfer Gudang", Icon: SwapIcon, permission: "produk.manage" },
+      { to: "/pembelian", label: "Pembelian", Icon: TruckIcon, permission: "pembelian.manage" },
+    ],
+  },
+  { kind: "item", to: "/laporan", label: "Laporan", Icon: ChartIcon, permission: "laporan.view" },
+  {
+    kind: "group",
+    id: "administrasi",
+    label: "Administrasi",
+    Icon: SlidersIcon,
+    children: [
+      { to: "/pengaturan", label: "Pengaturan", Icon: GearIcon, permission: "pengaturan.manage" },
+      { to: "/pengguna", label: "Pengguna", Icon: UsersIcon, permission: "users.manage" },
+      { to: "/peran", label: "Peran & Hak Akses", Icon: ShieldIcon, permission: "roles.manage" },
+    ],
+  },
 ];
+
+/** Baris link daun (dipakai di mode penuh & icon-rail). */
+function NavLeaf({
+  item,
+  collapsed = false,
+  indent = false,
+  onNavigate,
+}: {
+  item: NavLeafItem;
+  collapsed?: boolean;
+  indent?: boolean;
+  onNavigate: () => void;
+}) {
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      onClick={onNavigate}
+      title={collapsed ? item.label : undefined}
+      className={({ isActive }) =>
+        [
+          "group relative flex items-center gap-3 rounded-lg text-sm transition",
+          collapsed ? "justify-center px-3 py-2.5" : indent ? "px-3 py-2" : "px-3 py-2.5",
+          isActive
+            ? "bg-subtle font-semibold text-ink"
+            : "text-ink-muted hover:bg-subtle hover:text-ink",
+        ].join(" ")
+      }
+    >
+      {({ isActive }) => (
+        <>
+          {isActive && (
+            <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r bg-brand-600" />
+          )}
+          <item.Icon className={indent ? "h-[18px] w-[18px] shrink-0" : "h-5 w-5 shrink-0"} />
+          {!collapsed && <span className="truncate">{item.label}</span>}
+        </>
+      )}
+    </NavLink>
+  );
+}
 
 export function AppLayout() {
   const { user, can, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -38,6 +108,16 @@ export function AppLayout() {
     }
   });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(GROUPS_KEY) || "{}");
+      // Jaga invarian eksklusif: paling banyak satu grup terbuka.
+      const firstOpen = Object.keys(raw).find((k) => raw[k]);
+      return firstOpen ? { [firstOpen]: true } : {};
+    } catch {
+      return {};
+    }
+  });
 
   function toggleCollapsed() {
     setCollapsed((c) => {
@@ -51,7 +131,43 @@ export function AppLayout() {
     });
   }
 
-  const items = NAV.filter((n) => !n.permission || can(n.permission));
+  function toggleGroup(id: string) {
+    setOpenGroups((prev) => {
+      // Accordion eksklusif: buka grup ini sambil menutup yang lain;
+      // klik grup yang sedang terbuka → tutup semua.
+      const next = prev[id] ? {} : { [id]: true };
+      try {
+        localStorage.setItem(GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        /* abaikan */
+      }
+      return next;
+    });
+  }
+
+  // Buka otomatis grup yang memuat rute aktif (mis. setelah refresh / deep-link).
+  useEffect(() => {
+    const g = NAV.find(
+      (n) => n.kind === "group" && n.children.some((c) => c.to === location.pathname),
+    );
+    if (g && g.kind === "group") {
+      // Eksklusif: buka grup aktif & tutup lainnya.
+      setOpenGroups((prev) => (prev[g.id] ? prev : { [g.id]: true }));
+    }
+  }, [location.pathname]);
+
+  // Saring per-izin: item tunggal & anak grup; grup tanpa anak disembunyikan.
+  const visibleNav = NAV.flatMap<NavNode>((n) => {
+    if (n.kind === "item") return !n.permission || can(n.permission) ? [n] : [];
+    const kids = n.children.filter((c) => !c.permission || can(c.permission));
+    return kids.length ? [{ ...n, children: kids }] : [];
+  });
+  // Mode icon-rail (diciutkan): tampilkan semua daun rata + tooltip.
+  const flatLeaves: NavLeafItem[] = visibleNav.flatMap((n) =>
+    n.kind === "item" ? [n] : n.children,
+  );
+
+  const closeMobile = () => setMobileOpen(false);
 
   function handleLogout() {
     logout();
@@ -108,35 +224,60 @@ export function AppLayout() {
         </div>
 
         {/* Nav */}
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-2">
-          {items.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.end}
-              onClick={() => setMobileOpen(false)}
-              title={collapsed ? n.label : undefined}
-              className={({ isActive }) =>
-                [
-                  "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition",
-                  collapsed ? "justify-center" : "",
-                  isActive
-                    ? "bg-subtle font-semibold text-ink"
-                    : "text-ink-muted hover:bg-subtle hover:text-ink",
-                ].join(" ")
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r bg-brand-600" />
-                  )}
-                  <n.Icon className="h-5 w-5 shrink-0" />
-                  {!collapsed && <span className="truncate">{n.label}</span>}
-                </>
-              )}
-            </NavLink>
-          ))}
+        <nav className="flex-1 overflow-y-auto px-3 py-2">
+          <div className="space-y-1">
+            {collapsed
+              ? // Icon-rail: semua daun rata (grup di-flatten), label via tooltip.
+                flatLeaves.map((item) => (
+                  <NavLeaf key={item.to} item={item} collapsed onNavigate={closeMobile} />
+                ))
+              : visibleNav.map((n) =>
+                  n.kind === "item" ? (
+                    <NavLeaf key={n.to} item={n} onNavigate={closeMobile} />
+                  ) : (
+                    (() => {
+                      const open = openGroups[n.id] ?? false;
+                      const hasActive = n.children.some((c) => c.to === location.pathname);
+                      return (
+                        <div key={n.id}>
+                          <button
+                            type="button"
+                            onClick={() => toggleGroup(n.id)}
+                            aria-expanded={open}
+                            className={[
+                              "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition",
+                              hasActive && !open
+                                ? "font-semibold text-ink"
+                                : "text-ink-muted hover:bg-subtle hover:text-ink",
+                            ].join(" ")}
+                          >
+                            <n.Icon className="h-5 w-5 shrink-0" />
+                            <span className="flex-1 truncate text-left">{n.label}</span>
+                            {hasActive && !open && (
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <ChevronIcon
+                              className={`h-4 w-4 shrink-0 text-ink-faint transition-transform ${
+                                open ? "rotate-90" : ""
+                              }`}
+                            />
+                          </button>
+                          {open && (
+                            <div className="ml-[1.4rem] mt-1 space-y-1 border-l border-line pl-2">
+                              {n.children.map((c) => (
+                                <NavLeaf key={c.to} item={c} indent onNavigate={closeMobile} />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()
+                  ),
+                )}
+          </div>
         </nav>
 
         {/* User + logout */}
@@ -330,6 +471,39 @@ function BagIcon({ className }: { className?: string }) {
       <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
       <path d="M3 6h18" />
       <path d="M16 10a4 4 0 0 1-8 0" />
+    </IconBase>
+  );
+}
+function ChevronIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="m9 18 6-6-6-6" />
+    </IconBase>
+  );
+}
+function WarehouseIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M3 21V8l9-4 9 4v13" />
+      <path d="M3 21h18" />
+      <path d="M8 21v-6h8v6" />
+      <path d="M8 13h8" />
+    </IconBase>
+  );
+}
+function SlidersIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" />
+      <path d="M1 14h6M9 8h6M17 16h6" />
+    </IconBase>
+  );
+}
+function AlertIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+      <path d="M12 9v4M12 17h.01" />
     </IconBase>
   );
 }

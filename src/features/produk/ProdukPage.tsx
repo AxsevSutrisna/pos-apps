@@ -1,36 +1,53 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { formatRupiah } from "@/domain/format";
 import { useAsyncData } from "@/hooks/useAsyncData";
+import { useClientPagination } from "@/hooks/useClientPagination";
 import { getRepo } from "@/data/repo";
 import type {
+  Barcode,
+  Category,
   CustomerGroup,
   ProductUnit,
   ProductWithVariants,
   VariantRow,
 } from "@/domain/types";
 import { useAuth } from "@/app/auth";
-import { Field, Input, Modal, ModalFooter, StockBadge } from "@/components";
+import { downloadText, toCSV } from "@/domain/csv";
+import { Field, Input, Modal, ModalFooter, Pagination, StockBadge } from "@/components";
+import { ProductImportDialog } from "./ProductImportDialog";
+import { ProductForm } from "./ProductForm";
 
 export function ProdukPage() {
   const { can } = useAuth();
   const canManage = can("produk.manage");
   const { data, loading, reload } = useAsyncData(async () => {
     const r = await getRepo();
-    const [catalog, groups] = await Promise.all([r.listCatalog(), r.listCustomerGroups()]);
-    return { catalog, groups };
+    const [catalog, groups, categoryList] = await Promise.all([
+      r.listCatalog(),
+      r.listCustomerGroups(),
+      r.listCategories(),
+    ]);
+    return { catalog, groups, categoryList };
   });
   const products = data?.catalog ?? [];
   const groups = data?.groups ?? [];
+  const categoryList = data?.categoryList ?? [];
 
   const [query, setQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [showAddProduct, setShowAddProduct] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [editProductFor, setEditProductFor] = useState<ProductWithVariants | null>(null);
   const [showGroups, setShowGroups] = useState(false);
+  const [showCategories, setShowCategories] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [variantFor, setVariantFor] = useState<{
     product: ProductWithVariants;
     variant?: VariantRow;
   } | null>(null);
   const [adjustFor, setAdjustFor] = useState<VariantRow | null>(null);
+  const [barcodeFor, setBarcodeFor] = useState<VariantRow | null>(null);
   const [deleteFor, setDeleteFor] = useState<VariantRow | null>(null);
   const [unitsFor, setUnitsFor] = useState<ProductWithVariants | null>(null);
   const [priceFor, setPriceFor] = useState<{ product: ProductWithVariants; variant: VariantRow } | null>(null);
@@ -38,10 +55,19 @@ export function ProdukPage() {
 
   const searching = query.trim().length > 0;
 
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) if (p.categoryName) set.add(p.categoryName);
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [products]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return products;
     return products.filter((p) => {
+      if (categoryFilter !== "all" && (p.categoryName ?? "") !== categoryFilter) return false;
+      if (statusFilter === "active" && !p.isActive) return false;
+      if (statusFilter === "inactive" && p.isActive) return false;
+      if (!q) return true;
       if (
         p.name.toLowerCase().includes(q) ||
         (p.categoryName?.toLowerCase().includes(q) ?? false)
@@ -54,7 +80,10 @@ export function ProdukPage() {
           (v.barcode?.toLowerCase().includes(q) ?? false),
       );
     });
-  }, [products, query]);
+  }, [products, query, categoryFilter, statusFilter]);
+
+  const { pageRows, page, setPage, pageCount, pageSize, setPageSize, total } =
+    useClientPagination(filtered, `${query}|${categoryFilter}|${statusFilter}`, 10);
 
   const totalStockValue = useMemo(
     () =>
@@ -79,6 +108,57 @@ export function ProdukPage() {
       return next;
     });
 
+  // Ekspor daftar (mengikuti filter aktif) → CSV per varian, siap dibuka di Excel.
+  function exportCsv() {
+    const header = [
+      "nama",
+      "varian",
+      "kategori",
+      "sku",
+      "barcode",
+      "satuan",
+      "harga_beli",
+      "harga_jual",
+      "stok",
+      "stok_min",
+      "status",
+    ];
+    const out: (string | number)[][] = [header];
+    for (const p of filtered) {
+      for (const v of p.variants) {
+        out.push([
+          p.name,
+          v.variantName,
+          p.categoryName ?? "",
+          v.sku ?? "",
+          v.barcode ?? "",
+          p.unit,
+          v.costPrice,
+          v.sellPrice,
+          v.stock,
+          v.minStock,
+          v.isActive ? "aktif" : "nonaktif",
+        ]);
+      }
+    }
+    const ts = new Date().toISOString().slice(0, 10);
+    downloadText(`produk-${ts}.csv`, toCSV(out));
+  }
+
+  // Form detail (buat produk) menggantikan daftar saat aktif.
+  if (adding) {
+    return (
+      <ProductForm
+        categories={categoryList}
+        onCancel={() => setAdding(false)}
+        onSaved={() => {
+          setAdding(false);
+          reload();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-full">
       <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
@@ -94,14 +174,61 @@ export function ProdukPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Cari nama / varian / SKU / barcode / kategori…"
-            className="min-w-0 flex-1 rounded-xl border border-line bg-subtle px-4 py-2.5 text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+            className="min-w-[200px] flex-1 rounded-xl border border-line bg-subtle px-4 py-2.5 text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
           />
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            aria-label="Filter kategori"
+            className="rounded-xl border border-line bg-subtle px-3 py-2.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+          >
+            <option value="all">Semua kategori</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            aria-label="Filter status produk"
+            className="rounded-xl border border-line bg-subtle px-3 py-2.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+          >
+            <option value="all">Semua status</option>
+            <option value="active">Aktif</option>
+            <option value="inactive">Nonaktif</option>
+          </select>
           <p className="text-sm text-ink-muted">
             Nilai stok (modal):{" "}
             <b className="tabular-nums text-ink">{formatRupiah(totalStockValue)}</b>
           </p>
           {canManage && (
             <>
+              <button
+                onClick={exportCsv}
+                className="shrink-0 rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
+              >
+                Ekspor
+              </button>
+              <button
+                onClick={() => {
+                  setShowImport(true);
+                  setError(null);
+                }}
+                className="shrink-0 rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
+              >
+                Impor
+              </button>
+              <button
+                onClick={() => {
+                  setShowCategories(true);
+                  setError(null);
+                }}
+                className="shrink-0 rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
+              >
+                Kategori
+              </button>
               <button
                 onClick={() => {
                   setShowGroups(true);
@@ -113,7 +240,7 @@ export function ProdukPage() {
               </button>
               <button
                 onClick={() => {
-                  setShowAddProduct(true);
+                  setAdding(true);
                   setError(null);
                 }}
                 className="shrink-0 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
@@ -149,7 +276,7 @@ export function ProdukPage() {
                   </td>
                 </tr>
               ) : (
-                filtered.map((p) => {
+                pageRows.map((p) => {
                   const open = searching || expanded.has(p.id);
                   const totalStock = p.variants.reduce((s, v) => s + v.stock, 0);
                   return (
@@ -160,6 +287,10 @@ export function ProdukPage() {
                       totalStock={totalStock}
                       canManage={canManage}
                       onToggle={() => toggle(p.id)}
+                      onEditProduct={() => {
+                        setEditProductFor(p);
+                        setError(null);
+                      }}
                       onAddVariant={() => {
                         setVariantFor({ product: p });
                         setError(null);
@@ -174,6 +305,10 @@ export function ProdukPage() {
                       }}
                       onAdjust={(v) => {
                         setAdjustFor(v);
+                        setError(null);
+                      }}
+                      onManageBarcodes={(v) => {
+                        setBarcodeFor(v);
                         setError(null);
                       }}
                       onEditPrices={(v) => {
@@ -191,18 +326,17 @@ export function ProdukPage() {
             </tbody>
           </table>
         </div>
-      </div>
 
-      {showAddProduct && (
-        <AddProductDialog
-          onClose={() => setShowAddProduct(false)}
-          onSaved={() => {
-            setShowAddProduct(false);
-            reload();
-          }}
-          onError={setError}
+        <Pagination
+          page={page}
+          pageCount={pageCount}
+          total={total}
+          pageSize={pageSize}
+          onPage={setPage}
+          onPageSize={setPageSize}
+          unit="produk"
         />
-      )}
+      </div>
 
       {variantFor && (
         <VariantDialog
@@ -227,6 +361,10 @@ export function ProdukPage() {
           }}
           onError={setError}
         />
+      )}
+
+      {barcodeFor && (
+        <BarcodeDialog variant={barcodeFor} onClose={() => setBarcodeFor(null)} onChanged={reload} />
       )}
 
       {deleteFor && (
@@ -273,6 +411,32 @@ export function ProdukPage() {
         />
       )}
 
+      {editProductFor && (
+        <EditProductDialog
+          product={editProductFor}
+          categories={categoryList}
+          onClose={() => setEditProductFor(null)}
+          onSaved={() => {
+            setEditProductFor(null);
+            reload();
+          }}
+          onError={setError}
+        />
+      )}
+
+      {showCategories && (
+        <CategoriesDialog
+          categories={categoryList}
+          onClose={() => setShowCategories(false)}
+          onChanged={reload}
+          onError={setError}
+        />
+      )}
+
+      {showImport && (
+        <ProductImportDialog onClose={() => setShowImport(false)} onDone={reload} />
+      )}
+
       {error && (
         <p className="fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-lg">
           {error}
@@ -290,10 +454,12 @@ function ProductRows({
   totalStock,
   canManage,
   onToggle,
+  onEditProduct,
   onAddVariant,
   onManageUnits,
   onEditVariant,
   onAdjust,
+  onManageBarcodes,
   onEditPrices,
   onDelete,
 }: {
@@ -302,10 +468,12 @@ function ProductRows({
   totalStock: number;
   canManage: boolean;
   onToggle: () => void;
+  onEditProduct: () => void;
   onAddVariant: () => void;
   onManageUnits: () => void;
   onEditVariant: (v: VariantRow) => void;
   onAdjust: (v: VariantRow) => void;
+  onManageBarcodes: (v: VariantRow) => void;
   onEditPrices: (v: VariantRow) => void;
   onDelete: (v: VariantRow) => void;
 }) {
@@ -324,7 +492,14 @@ function ProductRows({
           <div className="flex items-center gap-2">
             <Chevron open={open} />
             <div className="min-w-0">
-              <p className="font-medium">{product.name}</p>
+              <p className="flex items-center gap-2 font-medium">
+                {product.name}
+                {!product.isActive && (
+                  <span className="rounded bg-ink-faint/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-ink-muted">
+                    nonaktif
+                  </span>
+                )}
+              </p>
               <p className="text-xs text-ink-faint">
                 {product.variants.length} varian · {product.unit}
               </p>
@@ -339,6 +514,15 @@ function ProductRows({
         <td className="px-4 py-3 text-right">
           {canManage ? (
             <div className="flex justify-end gap-1.5">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditProduct();
+                }}
+                className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
+              >
+                Ubah
+              </button>
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -382,6 +566,7 @@ function ProductRows({
               <p className="text-xs text-ink-faint tabular-nums">
                 {v.sku ?? "—"}
                 {v.barcode ? ` · ${v.barcode}` : ""}
+                {` · min ${v.minStock}`}
               </p>
             </td>
             <td className="px-4 py-2.5 text-xs text-ink-faint">varian</td>
@@ -389,13 +574,14 @@ function ProductRows({
               {formatRupiah(v.sellPrice)}
             </td>
             <td className="px-4 py-2.5 text-right">
-              <StockBadge qty={v.stock} unit={product.unit} />
+              <StockBadge qty={v.stock} unit={product.unit} min={v.minStock} />
             </td>
             <td className="px-4 py-2.5 text-right">
               {canManage ? (
                 <div className="flex justify-end gap-1.5">
                   <SubAction onClick={() => onAdjust(v)}>Stok</SubAction>
                   <SubAction onClick={() => onEditPrices(v)}>Harga</SubAction>
+                  <SubAction onClick={() => onManageBarcodes(v)}>Barcode</SubAction>
                   <SubAction onClick={() => onEditVariant(v)}>Ubah</SubAction>
                   <SubAction onClick={() => onDelete(v)} danger>
                     Hapus
@@ -453,105 +639,6 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-// ---- Dialog: tambah produk (produk + varian pertama) ----
-
-function AddProductDialog({
-  onClose,
-  onSaved,
-  onError,
-}: {
-  onClose: () => void;
-  onSaved: () => void;
-  onError: (msg: string | null) => void;
-}) {
-  const [pending, setPending] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    categoryName: "",
-    sku: "",
-    barcode: "",
-    unit: "pcs",
-    costPrice: "",
-    sellPrice: "",
-    openingStock: "",
-  });
-
-  const set = (k: keyof typeof form) => (v: string) =>
-    setForm((f) => ({ ...f, [k]: v }));
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    onError(null);
-    setPending(true);
-    try {
-      const repo = await getRepo();
-      await repo.createProduct({
-        name: form.name,
-        categoryName: form.categoryName || undefined,
-        sku: form.sku || undefined,
-        barcode: form.barcode || undefined,
-        unit: form.unit || undefined,
-        costPrice: Number(form.costPrice) || 0,
-        sellPrice: Number(form.sellPrice) || 0,
-        openingStock: Number(form.openingStock) || 0,
-      });
-      onSaved();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Gagal menyimpan produk");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <Modal
-      title="Tambah Produk"
-      subtitle="Produk baru + varian pertamanya"
-      onClose={onClose}
-      onSubmit={submit}
-      size="lg"
-      busy={pending}
-      footer={<ModalFooter pending={pending} onClose={onClose} label="Simpan Produk" />}
-    >
-      <div className="space-y-3">
-        <Field label="Nama produk *">
-          <Input value={form.name} onChange={set("name")} autoFocus required />
-        </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Kategori">
-            <Input value={form.categoryName} onChange={set("categoryName")} placeholder="mis. Minuman" />
-          </Field>
-          <Field label="Satuan">
-            <Input value={form.unit} onChange={set("unit")} placeholder="pcs" />
-          </Field>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="SKU">
-            <Input value={form.sku} onChange={set("sku")} />
-          </Field>
-          <Field label="Barcode">
-            <Input value={form.barcode} onChange={set("barcode")} inputMode="numeric" />
-          </Field>
-        </div>
-        <div className="grid grid-cols-3 gap-3">
-          <Field label="Harga beli">
-            <Input value={form.costPrice} onChange={set("costPrice")} inputMode="numeric" />
-          </Field>
-          <Field label="Harga jual *">
-            <Input value={form.sellPrice} onChange={set("sellPrice")} inputMode="numeric" required />
-          </Field>
-          <Field label="Stok awal">
-            <Input value={form.openingStock} onChange={set("openingStock")} inputMode="numeric" />
-          </Field>
-        </div>
-        <p className="text-xs text-ink-faint">
-          Tambah varian lain (ukuran/warna/kemasan) lewat tombol “+ Varian” pada produk.
-        </p>
-      </div>
-    </Modal>
-  );
-}
-
 // ---- Dialog: tambah / ubah varian ----
 
 function VariantDialog({
@@ -576,6 +663,7 @@ function VariantDialog({
     costPrice: variant ? String(variant.costPrice) : "",
     sellPrice: variant ? String(variant.sellPrice) : "",
     openingStock: "",
+    minStock: variant ? String(variant.minStock) : "5",
   });
   const [isActive, setIsActive] = useState(variant?.isActive ?? true);
 
@@ -593,10 +681,10 @@ function VariantDialog({
           id: variant.id,
           name: form.name,
           sku: form.sku.trim() || null,
-          barcode: form.barcode.trim() || null,
           costPrice: Number(form.costPrice) || 0,
           sellPrice: Number(form.sellPrice) || 0,
           isActive,
+          minStock: Number(form.minStock) || 0,
         });
       } else {
         await repo.createVariant(product.id, {
@@ -606,6 +694,7 @@ function VariantDialog({
           costPrice: Number(form.costPrice) || 0,
           sellPrice: Number(form.sellPrice) || 0,
           openingStock: Number(form.openingStock) || 0,
+          minStock: form.minStock.trim() === "" ? undefined : Number(form.minStock) || 0,
         });
       }
       onSaved();
@@ -642,14 +731,21 @@ function VariantDialog({
             required
           />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
+        <div className={`grid gap-3 ${isEdit ? "grid-cols-1" : "grid-cols-2"}`}>
           <Field label="SKU">
             <Input value={form.sku} onChange={set("sku")} />
           </Field>
-          <Field label="Barcode">
-            <Input value={form.barcode} onChange={set("barcode")} inputMode="numeric" />
-          </Field>
+          {!isEdit && (
+            <Field label="Barcode">
+              <Input value={form.barcode} onChange={set("barcode")} inputMode="numeric" />
+            </Field>
+          )}
         </div>
+        {isEdit && (
+          <p className="text-xs text-ink-faint">
+            Kelola barcode (bisa lebih dari satu) lewat tombol <b>Barcode</b> pada baris varian.
+          </p>
+        )}
         <div className={`grid gap-3 ${isEdit ? "grid-cols-2" : "grid-cols-3"}`}>
           <Field label="Harga beli">
             <Input value={form.costPrice} onChange={set("costPrice")} inputMode="numeric" />
@@ -663,6 +759,9 @@ function VariantDialog({
             </Field>
           )}
         </div>
+        <Field label="Stok minimum (peringatan menipis)">
+          <Input value={form.minStock} onChange={set("minStock")} inputMode="numeric" />
+        </Field>
         {isEdit && (
           <label className="flex cursor-pointer items-center gap-3 rounded-lg py-1.5 text-sm">
             <input
@@ -757,6 +856,137 @@ function AdjustStockDialog({
   );
 }
 
+// ---- Dialog: barcode ganda per varian ----
+
+function BarcodeDialog({
+  variant,
+  onClose,
+  onChanged,
+}: {
+  variant: VariantRow;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [list, setList] = useState<Barcode[]>([]);
+  const [code, setCode] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    getRepo()
+      .then((r) => r.listVariantBarcodes(variant.id))
+      .then((bs) => {
+        if (alive) {
+          setList(bs);
+          setLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [variant.id]);
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const c = code.trim();
+    if (!c) return;
+    setPending(true);
+    try {
+      const repo = await getRepo();
+      const id = await repo.addVariantBarcode(variant.id, c);
+      setList((prev) =>
+        [...prev, { id, code: c, productId: variant.productId, variantId: variant.id }].sort((a, b) =>
+          a.code.localeCompare(b.code),
+        ),
+      );
+      setCode("");
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menambah barcode");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function remove(b: Barcode) {
+    setError(null);
+    try {
+      const repo = await getRepo();
+      await repo.removeVariantBarcode(b.id);
+      setList((prev) => prev.filter((x) => x.id !== b.id));
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menghapus barcode");
+    }
+  }
+
+  return (
+    <Modal
+      title="Barcode"
+      subtitle={`${variant.productName} · ${variant.variantName}`}
+      onClose={onClose}
+      footer={
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex-1 rounded-xl border border-line py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+        >
+          Selesai
+        </button>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-xs text-ink-faint">
+          Satu varian bisa punya beberapa barcode (mis. kemasan / supplier berbeda). Scan salah
+          satunya akan menemukan varian ini.
+        </p>
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
+          {loading ? (
+            <li className="px-3 py-3 text-sm text-ink-faint">Memuat…</li>
+          ) : list.length === 0 ? (
+            <li className="px-3 py-3 text-sm text-ink-faint">Belum ada barcode.</li>
+          ) : (
+            list.map((b) => (
+              <li key={b.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+                <span className="font-mono tabular-nums">{b.code}</span>
+                <button
+                  type="button"
+                  onClick={() => remove(b)}
+                  className="shrink-0 rounded-lg border border-line px-2.5 py-1 text-xs font-medium text-ink-muted transition hover:border-red-500 hover:text-red-600"
+                >
+                  Hapus
+                </button>
+              </li>
+            ))
+          )}
+        </ul>
+        <form onSubmit={add} className="flex items-end gap-2">
+          <div className="flex-1">
+            <Field label="Tambah barcode">
+              <Input value={code} onChange={setCode} inputMode="numeric" placeholder="scan / ketik" />
+            </Field>
+          </div>
+          <button
+            type="submit"
+            disabled={pending}
+            className="h-[42px] shrink-0 rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
+          >
+            Tambah
+          </button>
+        </form>
+        {error && (
+          <p className="rounded-lg bg-red-50 px-4 py-2 text-sm font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300">
+            {error}
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 // ---- Dialog: hapus varian ----
 
 function DeleteVariantDialog({
@@ -814,8 +1044,9 @@ function DeleteVariantDialog({
       }
     >
       <p className="text-sm text-ink-muted">
-        Yakin menghapus varian <b className="text-ink">{variant.variantName}</b>? Riwayat
-        stok varian ini ikut terhapus. Tindakan ini tidak dapat dibatalkan.
+        Hapus varian <b className="text-ink">{variant.variantName}</b>? Bila varian pernah
+        dipakai (terjual / ada pergerakan stok), varian akan <b className="text-ink">diarsipkan</b>{" "}
+        (disembunyikan, riwayat tetap tersimpan). Bila belum pernah dipakai, akan dihapus permanen.
       </p>
     </Modal>
   );
@@ -1141,6 +1372,267 @@ function PriceDialog({
             </tbody>
           </table>
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ---- Dialog: ubah produk induk (nama, kategori, satuan, status) ----
+
+function EditProductDialog({
+  product,
+  categories,
+  onClose,
+  onSaved,
+  onError,
+}: {
+  product: ProductWithVariants;
+  categories: Category[];
+  onClose: () => void;
+  onSaved: () => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [name, setName] = useState(product.name);
+  const [categoryId, setCategoryId] = useState(product.categoryId ?? "");
+  const [unit, setUnit] = useState(product.unit);
+  const [isActive, setIsActive] = useState(product.isActive);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    onError(null);
+    setPending(true);
+    try {
+      const repo = await getRepo();
+      await repo.updateProduct({
+        id: product.id,
+        name,
+        categoryId: categoryId || null,
+        unit,
+        isActive,
+      });
+      onSaved();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Gagal menyimpan produk");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Ubah Produk"
+      subtitle={product.name}
+      onClose={onClose}
+      onSubmit={submit}
+      size="lg"
+      busy={pending}
+      footer={<ModalFooter pending={pending} onClose={onClose} label="Simpan Perubahan" />}
+    >
+      <div className="space-y-3">
+        <Field label="Nama produk *">
+          <Input value={name} onChange={setName} autoFocus required />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Kategori">
+            <select
+              value={categoryId}
+              onChange={(e) => setCategoryId(e.target.value)}
+              className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+            >
+              <option value="">— Tanpa kategori —</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Satuan dasar">
+            <Input value={unit} onChange={setUnit} placeholder="pcs" />
+          </Field>
+        </div>
+        <p className="text-xs text-ink-faint">
+          Mengubah satuan dasar hanya mengganti labelnya; stok tetap dihitung dalam satuan ini.
+          Kelola daftar kategori lewat tombol “Kategori”.
+        </p>
+        <label className="flex cursor-pointer items-center gap-3 rounded-lg py-1.5 text-sm">
+          <input
+            type="checkbox"
+            checked={isActive}
+            onChange={(e) => setIsActive(e.target.checked)}
+            className="sr-only"
+          />
+          <span
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+              isActive ? "border-brand-600 bg-brand-600 text-white" : "border-line bg-card"
+            }`}
+          >
+            {isActive && <CheckIcon />}
+          </span>
+          Produk aktif (tampil di kasir)
+        </label>
+      </div>
+    </Modal>
+  );
+}
+
+// ---- Dialog: kelola kategori (entitas terkelola) ----
+
+function CategoriesDialog({
+  categories,
+  onClose,
+  onChanged,
+  onError,
+}: {
+  categories: Category[];
+  onClose: () => void;
+  onChanged: () => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [list, setList] = useState<Category[]>(categories);
+  const [name, setName] = useState("");
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const sortByName = (arr: Category[]) =>
+    [...arr].sort((a, b) => a.name.localeCompare(b.name));
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    onError(null);
+    const n = name.trim();
+    if (!n) return;
+    setPending(true);
+    try {
+      const repo = await getRepo();
+      const id = await repo.createCategory(n);
+      setList((prev) =>
+        prev.some((c) => c.id === id) ? prev : sortByName([...prev, { id, name: n }]),
+      );
+      setName("");
+      onChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Gagal menambah kategori");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function saveRename() {
+    if (!editing) return;
+    onError(null);
+    try {
+      const repo = await getRepo();
+      await repo.updateCategory(editing.id, editing.name);
+      setList((prev) =>
+        sortByName(
+          prev.map((c) => (c.id === editing.id ? { ...c, name: editing.name.trim() } : c)),
+        ),
+      );
+      setEditing(null);
+      onChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Gagal mengubah kategori");
+    }
+  }
+
+  async function remove(c: Category) {
+    onError(null);
+    if (!window.confirm(`Hapus kategori "${c.name}"? Produk terkait menjadi tanpa kategori.`))
+      return;
+    try {
+      const repo = await getRepo();
+      await repo.deleteCategory(c.id);
+      setList((prev) => prev.filter((x) => x.id !== c.id));
+      onChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Gagal menghapus kategori");
+    }
+  }
+
+  return (
+    <Modal
+      title="Kategori"
+      subtitle="Kelompok produk (dapat diubah & dihapus)"
+      onClose={onClose}
+      footer={
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex-1 rounded-xl border border-line py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+        >
+          Selesai
+        </button>
+      }
+    >
+      <div className="space-y-3">
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
+          {list.length === 0 ? (
+            <li className="px-3 py-3 text-sm text-ink-faint">Belum ada kategori.</li>
+          ) : (
+            list.map((c) => (
+              <li key={c.id} className="flex items-center gap-2 px-3 py-2 text-sm">
+                {editing?.id === c.id ? (
+                  <>
+                    <input
+                      value={editing.name}
+                      onChange={(e) => setEditing({ id: c.id, name: e.target.value })}
+                      autoFocus
+                      className="min-w-0 flex-1 rounded-lg border border-line bg-subtle px-2 py-1.5 text-sm outline-none focus:border-brand-500 focus:bg-card"
+                    />
+                    <button
+                      type="button"
+                      onClick={saveRename}
+                      className="shrink-0 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      Simpan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditing(null)}
+                      className="shrink-0 rounded-lg border border-line px-2.5 py-1.5 text-xs"
+                    >
+                      Batal
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 truncate font-medium">{c.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditing({ id: c.id, name: c.name })}
+                      className="shrink-0 rounded-lg border border-line px-2.5 py-1 text-xs font-medium text-ink-muted transition hover:border-brand-500 hover:text-brand-600"
+                    >
+                      Ubah
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => remove(c)}
+                      className="shrink-0 rounded-lg border border-line px-2.5 py-1 text-xs font-medium text-ink-muted transition hover:border-red-500 hover:text-red-600"
+                    >
+                      Hapus
+                    </button>
+                  </>
+                )}
+              </li>
+            ))
+          )}
+        </ul>
+        <form onSubmit={add} className="flex items-end gap-2">
+          <div className="flex-1">
+            <Field label="Kategori baru">
+              <Input value={name} onChange={setName} placeholder="mis. Minuman" />
+            </Field>
+          </div>
+          <button
+            type="submit"
+            disabled={pending}
+            className="h-[42px] shrink-0 rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
+          >
+            Tambah
+          </button>
+        </form>
       </div>
     </Modal>
   );

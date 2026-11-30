@@ -82,6 +82,12 @@ pub fn run() {
             sql: include_str!("../migrations/0012_stock_transfer.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 13,
+            description: "variant_minstock_archive",
+            sql: include_str!("../migrations/0013_variant_minstock_archive.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()

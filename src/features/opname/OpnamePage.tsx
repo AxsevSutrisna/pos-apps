@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
+import { useClientPagination } from "@/hooks/useClientPagination";
 import { useAuth } from "@/app/auth";
 import type { ProductWithVariants } from "@/domain/types";
-import { Field, Input } from "@/components";
+import { Field, Input, Pagination, ArrowLeftIcon, XIcon } from "@/components";
 
 function fmtAt(iso: string): string {
   return new Date(iso).toLocaleString("id-ID", {
@@ -58,6 +59,18 @@ export function OpnamePage() {
   const [mode, setMode] = useState<"list" | "new">("list");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+
+  const filteredOpnames = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return opnames;
+    return opnames.filter(
+      (o) => o.number.toLowerCase().includes(q) || (o.note?.toLowerCase().includes(q) ?? false),
+    );
+  }, [opnames, query]);
+
+  const { pageRows, page, setPage, pageCount, pageSize, setPageSize, total } =
+    useClientPagination(filteredOpnames, query, 10);
 
   if (mode === "new") {
     return (
@@ -84,15 +97,20 @@ export function OpnamePage() {
       </header>
 
       <div className="px-6 py-5">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <p className="text-sm text-ink-muted">{opnames.length} sesi opname</p>
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Cari no. opname / catatan…"
+            className="min-w-[200px] flex-1 rounded-xl border border-line bg-subtle px-4 py-2.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+          />
           <button
             onClick={() => {
               setError(null);
               setNotice(null);
               setMode("new");
             }}
-            className="rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
+            className="shrink-0 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
           >
             + Opname Baru
           </button>
@@ -104,9 +122,9 @@ export function OpnamePage() {
           </p>
         )}
 
-        <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+        <div className="max-h-[70vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[640px] text-sm">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-card">
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                 <th className="px-4 py-3 font-semibold">No. Opname</th>
                 <th className="px-4 py-3 font-semibold">Waktu</th>
@@ -129,8 +147,14 @@ export function OpnamePage() {
                     Belum ada sesi opname. Klik “+ Opname Baru”.
                   </td>
                 </tr>
+              ) : pageRows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
+                    Tidak ada opname cocok dengan pencarian.
+                  </td>
+                </tr>
               ) : (
-                opnames.map((o) => (
+                pageRows.map((o) => (
                   <tr key={o.id}>
                     <td className="px-4 py-3 font-medium tabular-nums">{o.number}</td>
                     <td className="whitespace-nowrap px-4 py-3 text-ink-muted tabular-nums">
@@ -157,6 +181,16 @@ export function OpnamePage() {
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={page}
+          pageCount={pageCount}
+          total={total}
+          pageSize={pageSize}
+          onPage={setPage}
+          onPageSize={setPageSize}
+          unit="sesi"
+        />
       </div>
 
       {error && (
@@ -260,9 +294,10 @@ function OpnameForm({
       <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-panel px-6 py-4">
         <button
           onClick={onCancel}
-          className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
         >
-          ← Kembali
+          <ArrowLeftIcon className="h-4 w-4" />
+          Kembali
         </button>
         <div>
           <h1 className="text-xl font-bold">Opname Baru</h1>
@@ -310,9 +345,9 @@ function OpnameForm({
           )}
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+        <div className="max-h-[60vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[560px] text-sm">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-card">
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                 <th className="px-3 py-2.5 font-semibold">Barang</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Stok sistem</th>
@@ -369,10 +404,10 @@ function OpnameForm({
                           onClick={() =>
                             setLines((prev) => prev.filter((x) => x.variantId !== l.variantId))
                           }
-                          className="rounded-lg p-1.5 text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
                           aria-label={`Hapus ${l.name}`}
                         >
-                          ✕
+                          <XIcon className="h-4 w-4" />
                         </button>
                       </td>
                     </tr>

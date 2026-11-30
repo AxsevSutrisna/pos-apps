@@ -57,6 +57,8 @@ export interface ProductVariant {
   sellPrice: number;
   taxRate: number;
   isActive: boolean;
+  minStock: number; // ambang "stok menipis" (default 5)
+  isArchived: boolean; // soft-delete: tersembunyi tapi riwayat tetap ada
 }
 
 /** Gudang/lokasi stok. Untuk sekarang 1 gudang default; movement mereferensi warehouseId. */
@@ -213,6 +215,7 @@ export interface VariantRow {
   sellPrice: number; // harga retail per satuan dasar (fallback)
   taxRate: number;
   isActive: boolean;
+  minStock: number; // ambang "stok menipis"
   stock: number;
   prices: VariantPriceOverride[]; // override harga grosir/reseller (kosong di hasil scan)
 }
@@ -221,6 +224,7 @@ export interface VariantRow {
 export interface ProductWithVariants {
   id: string;
   name: string;
+  categoryId: string | null; // untuk prefill form edit
   categoryName: string | null;
   unit: string; // nama satuan dasar
   isActive: boolean;

@@ -63,3 +63,29 @@ input::-ms-reveal,
 input::-ms-clear {
   display: none;
 }
+
+/* Fokus keyboard terlihat jelas (aksesibilitas) — hanya saat navigasi
+   keyboard (:focus-visible), tidak mengganggu klik mouse. Warna = brand
+   emerald #059669. Kontrol dengan ring sendiri (input) tetap tampil wajar. */
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+[role="tab"]:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid rgb(5 150 105);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* Hormati preferensi gerak minimal pengguna. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

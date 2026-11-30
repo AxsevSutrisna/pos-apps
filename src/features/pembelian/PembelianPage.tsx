@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
+import { useClientPagination } from "@/hooks/useClientPagination";
 import { useAuth } from "@/app/auth";
 import { formatRupiah } from "@/domain/format";
 import type {
@@ -10,7 +11,7 @@ import type {
   PurchaseOrderStatus,
   Supplier,
 } from "@/domain/types";
-import { Field, Input } from "@/components";
+import { Field, Input, Pagination, ArrowLeftIcon, XIcon } from "@/components";
 
 function fmtAt(iso: string): string {
   return new Date(iso).toLocaleString("id-ID", {
@@ -64,7 +65,36 @@ export function PembelianPage() {
   const [tab, setTab] = useState<"po" | "receipts" | "returns">("po");
   const [view, setView] = useState<View>({ mode: "list" });
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [poStatus, setPoStatus] = useState<"all" | PurchaseOrderStatus>("all");
   const listRows = tab === "returns" ? returns : purchases;
+
+  const filteredOrders = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (poStatus !== "all" && o.status !== poStatus) return false;
+      if (!q) return true;
+      return (
+        o.number.toLowerCase().includes(q) || (o.supplierName?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [orders, query, poStatus]);
+
+  const filteredList = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return listRows;
+    return listRows.filter(
+      (p) =>
+        p.number.toLowerCase().includes(q) || (p.supplierName?.toLowerCase().includes(q) ?? false),
+    );
+  }, [listRows, query]);
+
+  // Satu instance pagination untuk tab aktif (tipe baris bercampur → di-cast saat render).
+  type Row = (typeof orders)[number] | (typeof purchases)[number];
+  const activeData = (tab === "po" ? filteredOrders : filteredList) as Row[];
+  const { pageRows, page, setPage, pageCount, pageSize, setPageSize, total } =
+    useClientPagination(activeData, `${tab}|${query}|${poStatus}`, 10);
+  const unitLabel = tab === "po" ? "PO" : tab === "returns" ? "retur" : "nota";
 
   // Peta varianId → {units, baseCost, label} dari katalog (untuk prefill PO).
   const variantMeta = useMemo(() => {
@@ -214,10 +244,32 @@ export function PembelianPage() {
           </div>
         </div>
 
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Cari nomor / supplier…"
+            className="min-w-[200px] flex-1 rounded-xl border border-line bg-subtle px-4 py-2.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+          />
+          {tab === "po" && (
+            <select
+              value={poStatus}
+              onChange={(e) => setPoStatus(e.target.value as typeof poStatus)}
+              aria-label="Filter status PO"
+              className="rounded-xl border border-line bg-subtle px-3 py-2.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+            >
+              <option value="all">Semua status</option>
+              <option value="OPEN">Terbuka</option>
+              <option value="RECEIVED">Diterima</option>
+              <option value="CANCELLED">Dibatalkan</option>
+            </select>
+          )}
+        </div>
+
         {tab === "po" ? (
-          <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+          <div className="max-h-[70vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
             <table className="w-full min-w-[720px] text-sm">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-card">
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                   <th className="px-4 py-3 font-semibold">No. PO</th>
                   <th className="px-4 py-3 font-semibold">Waktu</th>
@@ -240,8 +292,14 @@ export function PembelianPage() {
                       Belum ada PO. Klik “+ Buat PO”.
                     </td>
                   </tr>
+                ) : pageRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
+                      Tidak ada PO cocok dengan filter.
+                    </td>
+                  </tr>
                 ) : (
-                  orders.map((o) => (
+                  (pageRows as typeof orders).map((o) => (
                     <tr key={o.id}>
                       <td className="px-4 py-3 font-medium tabular-nums">{o.number}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-ink-muted tabular-nums">
@@ -285,9 +343,9 @@ export function PembelianPage() {
             </table>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+          <div className="max-h-[70vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
             <table className="w-full min-w-[640px] text-sm">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-card">
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                   <th className="px-4 py-3 font-semibold">Nota</th>
                   <th className="px-4 py-3 font-semibold">Waktu</th>
@@ -309,8 +367,14 @@ export function PembelianPage() {
                       {tab === "returns" ? "Belum ada retur." : "Belum ada penerimaan."}
                     </td>
                   </tr>
+                ) : pageRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
+                      Tidak ada data cocok dengan pencarian.
+                    </td>
+                  </tr>
                 ) : (
-                  listRows.map((p) => (
+                  (pageRows as typeof purchases).map((p) => (
                     <tr key={p.id}>
                       <td className="px-4 py-3 font-medium tabular-nums">{p.number}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-ink-muted tabular-nums">
@@ -328,6 +392,16 @@ export function PembelianPage() {
             </table>
           </div>
         )}
+
+        <Pagination
+          page={page}
+          pageCount={pageCount}
+          total={total}
+          pageSize={pageSize}
+          onPage={setPage}
+          onPageSize={setPageSize}
+          unit={unitLabel}
+        />
       </div>
 
       {error && (
@@ -597,9 +671,10 @@ function PurchaseForm({
       <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-panel px-6 py-4">
         <button
           onClick={onCancel}
-          className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
         >
-          ← Kembali
+          <ArrowLeftIcon className="h-4 w-4" />
+          Kembali
         </button>
         <div>
           <h1 className="text-xl font-bold">{title}</h1>
@@ -681,9 +756,9 @@ function PurchaseForm({
           )}
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
+        <div className="max-h-[60vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[640px] text-sm">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-card">
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
                 <th className="px-3 py-2.5 font-semibold">Barang</th>
                 <th className="px-3 py-2.5 font-semibold">Satuan</th>
@@ -752,10 +827,10 @@ function PurchaseForm({
                       <button
                         type="button"
                         onClick={() => setLines((prev) => prev.filter((x) => x.key !== l.key))}
-                        className="rounded-lg p-1.5 text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
                         aria-label={`Hapus ${l.name}`}
                       >
-                        ✕
+                        <XIcon className="h-4 w-4" />
                       </button>
                     </td>
                   </tr>

@@ -153,7 +153,7 @@ function CategoryTab({
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={`flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
+      className={`flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
         active ? "bg-blue-600 text-white shadow-card" : "bg-subtle text-ink-muted hover:bg-line"
       }`}
     >
@@ -283,7 +283,7 @@ function ProductChooser({
                   <span className="shrink-0 text-sm font-bold tabular-nums text-brand-600 dark:text-brand-400">
                     {formatRupiah(resolveUnitPrice(v, baseUnit.name, baseUnit.factor, groupId))}
                   </span>
-                  <StockTag stock={v.stock} unit={product.unit} />
+                  <StockTag stock={v.stock} unit={product.unit} min={v.minStock} />
                 </button>
               );
             })
@@ -315,7 +315,7 @@ function ProductChooser({
   );
 }
 
-function StockTag({ stock, unit }: { stock: number; unit: string }) {
+function StockTag({ stock, unit, min = 5 }: { stock: number; unit: string; min?: number }) {
   if (stock <= 0) {
     return (
       <span className="shrink-0 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700 dark:bg-red-950 dark:text-red-300">
@@ -323,7 +323,7 @@ function StockTag({ stock, unit }: { stock: number; unit: string }) {
       </span>
     );
   }
-  const low = stock <= 5;
+  const low = stock <= min;
   return (
     <span
       className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${

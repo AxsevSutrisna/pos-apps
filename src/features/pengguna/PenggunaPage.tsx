@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { getRepo, type RoleWithPermissions } from "@/data/repo";
 import type { User } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
+import { useClientPagination } from "@/hooks/useClientPagination";
 import { Field, Input, Modal, ModalFooter, Pagination } from "@/components";
 
 export function PenggunaPage() {
@@ -21,8 +22,6 @@ export function PenggunaPage() {
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
-  const [page, setPage] = useState(1);
-  const PAGE_SIZE = 10;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -36,12 +35,8 @@ export function PenggunaPage() {
     });
   }, [users, query, roleFilter, statusFilter]);
 
-  // Kembali ke halaman 1 setiap kali filter/pencarian berubah.
-  useEffect(() => setPage(1), [query, roleFilter, statusFilter]);
-
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const safePage = Math.min(page, pageCount);
-  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const { pageRows, page, setPage, pageCount, pageSize, setPageSize, total } =
+    useClientPagination(filtered, `${query}|${roleFilter}|${statusFilter}`, 10);
 
   return (
     <div className="min-h-full">
@@ -158,11 +153,12 @@ export function PenggunaPage() {
         </div>
 
         <Pagination
-          page={safePage}
+          page={page}
           pageCount={pageCount}
-          total={filtered.length}
-          pageSize={PAGE_SIZE}
+          total={total}
+          pageSize={pageSize}
           onPage={setPage}
+          onPageSize={setPageSize}
           unit="akun"
         />
       </div>
