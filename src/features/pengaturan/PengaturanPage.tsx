@@ -1,25 +1,27 @@
 import { useState } from "react";
 import { getRepo } from "@/data/repo";
-import { printReceipt } from "@/services/printing";
-import type { PrinterConfig, StoreInfo } from "@/domain/types";
+import { printReceipt, printReceiptSystem } from "@/services/printing";
+import { formatReceiptText } from "@/domain/receipt";
+import type { PrinterConfig, PrintMethod, PrintPrefs, StoreInfo } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { Field, Input, ErrorState } from "@/components";
 
 export function PengaturanPage() {
   const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const repo = await getRepo();
-    const [store, printer] = await Promise.all([
+    const [store, printer, printPrefs] = await Promise.all([
       repo.getStore(),
       repo.getPrinterConfig(),
+      repo.getPrintPrefs(),
     ]);
-    return { store, printer };
+    return { store, printer, printPrefs };
   });
 
   return (
     <div className="min-h-full">
       <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
         <h1 className="text-xl font-bold">Pengaturan</h1>
-        <p className="text-sm text-ink-muted">Info toko &amp; printer thermal</p>
+        <p className="text-sm text-ink-muted">Info toko &amp; pencetakan struk</p>
       </header>
 
       <div className="px-6 py-5">
@@ -28,7 +30,11 @@ export function PengaturanPage() {
         ) : loading || !data ? (
           <p className="py-10 text-center text-ink-faint">Memuat…</p>
         ) : (
-          <SettingsForm initialStore={data.store} initialPrinter={data.printer} />
+          <SettingsForm
+            initialStore={data.store}
+            initialPrinter={data.printer}
+            initialPrefs={data.printPrefs}
+          />
         )}
       </div>
     </div>
@@ -38,15 +44,19 @@ export function PengaturanPage() {
 function SettingsForm({
   initialStore,
   initialPrinter,
+  initialPrefs,
 }: {
   initialStore: StoreInfo;
   initialPrinter: PrinterConfig | null;
+  initialPrefs: PrintPrefs;
 }) {
   const [store, setStore] = useState<StoreInfo>(initialStore);
-  const [printerOn, setPrinterOn] = useState(!!initialPrinter);
   const [printer, setPrinter] = useState<PrinterConfig>(
     initialPrinter ?? { host: "", port: 9100, type: "EPSON", openDrawer: true },
   );
+  const [method, setMethod] = useState<PrintMethod>(initialPrefs.method);
+  const [autoPrint, setAutoPrint] = useState(initialPrefs.autoPrint);
+  const [copies, setCopies] = useState(initialPrefs.copies);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,15 +69,16 @@ function SettingsForm({
       setError("Nama toko wajib diisi");
       return;
     }
-    if (printerOn && !printer.host.trim()) {
-      setError("IP/host printer wajib diisi saat printer diaktifkan");
+    if (method === "thermal" && !printer.host.trim()) {
+      setError("IP/host printer wajib diisi untuk metode Thermal");
       return;
     }
     setSaving(true);
     try {
       const repo = await getRepo();
       await repo.setStore(store);
-      await repo.setPrinterConfig(printerOn ? printer : null);
+      await repo.setPrinterConfig(printer.host.trim() ? printer : null);
+      await repo.setPrintPrefs({ method, autoPrint, copies });
       setNotice("Pengaturan tersimpan.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal menyimpan pengaturan");
@@ -79,29 +90,38 @@ function SettingsForm({
   async function testPrint() {
     setNotice(null);
     setError(null);
-    if (!printer.host.trim()) {
+    if (method === "none") {
+      setNotice("Metode 'Tanpa cetak' aktif. Struk hanya tampil di layar.");
+      return;
+    }
+    if (method === "thermal" && !printer.host.trim()) {
       setError("Isi IP/host printer dulu.");
       return;
     }
+    const sample = {
+      store,
+      number: "TEST-0001",
+      at: new Date(),
+      cashier: "Uji",
+      items: [{ name: "Uji Cetak", qty: 1, price: 0, lineTotal: 0 }],
+      subtotal: 0,
+      discount: 0,
+      tax: 0,
+      total: 0,
+      payments: [],
+      paid: 0,
+      change: 0,
+      footer: "Struk uji. Printer OK",
+    };
     try {
-      await printReceipt(
-        {
-          store,
-          number: "TEST-0001",
-          at: new Date(),
-          items: [{ name: "Uji Cetak", qty: 1, price: 0, lineTotal: 0 }],
-          subtotal: 0,
-          discount: 0,
-          tax: 0,
-          total: 0,
-          payments: [],
-          paid: 0,
-          change: 0,
-          footer: "Struk uji. Printer OK",
-        },
-        printer,
-      );
-      setNotice("Struk uji terkirim ke printer.");
+      const cfg = await (await getRepo()).getReceiptConfig();
+      if (method === "system") {
+        printReceiptSystem(formatReceiptText(sample, cfg));
+        setNotice("Dialog cetak dibuka.");
+      } else {
+        await printReceipt(sample, printer, cfg, copies);
+        setNotice("Struk uji terkirim ke printer.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal uji cetak.");
     }
@@ -129,23 +149,40 @@ function SettingsForm({
         </Field>
       </Card>
 
-      {/* Printer thermal */}
-      <Card
-        title="Printer Thermal"
-        desc="Printer jaringan ESC/POS (TCP). Aktif di aplikasi desktop."
-      >
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={printerOn}
-            onChange={(e) => setPrinterOn(e.target.checked)}
-            className="h-4 w-4 accent-brand-600"
-          />
-          Aktifkan printer
+      {/* Pencetakan struk */}
+      <Card title="Pencetakan Struk" desc="Pilih cara mencetak struk saat transaksi selesai.">
+        <label className="block text-sm">
+          <span className="mb-1.5 block font-medium text-ink-muted">Metode cetak</span>
+          <select
+            value={method}
+            onChange={(e) => setMethod(e.target.value as PrintMethod)}
+            className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+          >
+            <option value="thermal">Thermal (jaringan ESC/POS)</option>
+            <option value="system">Printer sistem (dialog Windows / PDF)</option>
+            <option value="none">Tanpa cetak (struk digital)</option>
+          </select>
         </label>
 
-        {printerOn && (
-          <div className="mt-3 space-y-3">
+        {method !== "none" && (
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={autoPrint}
+              onChange={(e) => setAutoPrint(e.target.checked)}
+              className="h-4 w-4 accent-brand-600"
+            />
+            Cetak otomatis setelah transaksi
+          </label>
+        )}
+        {method !== "none" && !autoPrint && (
+          <p className="text-xs text-ink-faint">
+            Struk dicetak lewat tombol "Cetak Struk" di layar sukses transaksi.
+          </p>
+        )}
+
+        {method === "thermal" && (
+          <div className="space-y-3 rounded-xl border border-line bg-subtle p-3">
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
                 <Field label="IP / Host *">
@@ -172,30 +209,55 @@ function SettingsForm({
                   onChange={(e) =>
                     setPrinter({ ...printer, type: e.target.value as PrinterConfig["type"] })
                   }
-                  className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+                  className="w-full rounded-lg border border-line bg-card px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
                 >
                   <option value="EPSON">EPSON</option>
                   <option value="STAR">STAR</option>
                 </select>
               </Field>
-              <label className="flex items-end gap-2 pb-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={printer.openDrawer}
-                  onChange={(e) => setPrinter({ ...printer, openDrawer: e.target.checked })}
-                  className="h-4 w-4 accent-brand-600"
-                />
-                Buka laci kas setelah cetak
-              </label>
+              <Field label="Salinan">
+                <select
+                  value={String(copies)}
+                  onChange={(e) => setCopies(Number(e.target.value))}
+                  className="w-full rounded-lg border border-line bg-card px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                >
+                  <option value="1">1 lembar</option>
+                  <option value="2">2 lembar</option>
+                  <option value="3">3 lembar</option>
+                </select>
+              </Field>
             </div>
-            <button
-              type="button"
-              onClick={testPrint}
-              className="rounded-lg border border-line px-4 py-2 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
-            >
-              Uji cetak
-            </button>
+            <label className="flex cursor-pointer items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={printer.openDrawer}
+                onChange={(e) => setPrinter({ ...printer, openDrawer: e.target.checked })}
+                className="h-4 w-4 accent-brand-600"
+              />
+              Buka laci kas setelah cetak
+            </label>
           </div>
+        )}
+        {method === "system" && (
+          <p className="rounded-xl border border-line bg-subtle p-3 text-xs text-ink-muted">
+            Struk dicetak lewat dialog printer Windows. Anda bisa memilih printer biasa
+            (A4/struk) atau "Microsoft Print to PDF" untuk menyimpan sebagai berkas PDF.
+          </p>
+        )}
+        {method === "none" && (
+          <p className="rounded-xl border border-line bg-subtle p-3 text-xs text-ink-muted">
+            Struk tidak dicetak; hanya ditampilkan di layar setelah transaksi selesai.
+          </p>
+        )}
+
+        {method !== "none" && (
+          <button
+            type="button"
+            onClick={testPrint}
+            className="rounded-lg border border-line px-4 py-2 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
+          >
+            Uji cetak
+          </button>
         )}
       </Card>
       </div>

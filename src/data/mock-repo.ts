@@ -24,6 +24,7 @@ import type {
   Payment,
   Permission,
   PrinterConfig,
+  PrintPrefs,
   Product,
   ProductVariant,
   ProductWithVariants,
@@ -32,6 +33,7 @@ import type {
   PurchaseOrderRow,
   PurchaseOrderStatus,
   PurchaseRow,
+  ReceiptConfig,
   Sale,
   SaleItem,
   SalesReport,
@@ -45,6 +47,7 @@ import type {
   VariantRow,
   Warehouse,
 } from "@/domain/types";
+import { mergePrintPrefs, mergeReceiptConfig } from "@/domain/types";
 import type {
   CreateProductFullInput,
   CreatePurchaseInput,
@@ -240,6 +243,8 @@ interface Store {
   transferItems: MockTransferItem[];
   store: StoreInfo;
   printer: PrinterConfig | null;
+  receipt: ReceiptConfig;
+  printPrefs: PrintPrefs;
   roles: MockRole[];
   users: MockUser[];
 }
@@ -250,17 +255,32 @@ const DEFAULT_WAREHOUSE_ID = "wh-default";
 // refresh di browser dev. Data lain (produk/penjualan) tetap in-memory.
 const SETTINGS_KEY = "pos.settings.v1";
 
-function loadSettings(): { store: StoreInfo; printer: PrinterConfig | null } {
+function loadSettings(): {
+  store: StoreInfo;
+  printer: PrinterConfig | null;
+  receipt: ReceiptConfig;
+  printPrefs: PrintPrefs;
+} {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const p = JSON.parse(raw);
-      return { store: p.store ?? SEED_STORE, printer: p.printer ?? null };
+      return {
+        store: p.store ?? SEED_STORE,
+        printer: p.printer ?? null,
+        receipt: mergeReceiptConfig(p.receipt),
+        printPrefs: mergePrintPrefs(p.printPrefs),
+      };
     }
   } catch {
     /* localStorage tak tersedia → pakai default */
   }
-  return { store: SEED_STORE, printer: null };
+  return {
+    store: SEED_STORE,
+    printer: null,
+    receipt: mergeReceiptConfig(null),
+    printPrefs: mergePrintPrefs(null),
+  };
 }
 
 // PRNG kecil (xorshift32) berbenih tetap → transaksi contoh identik tiap load,
@@ -399,6 +419,8 @@ function seed(): Store {
     transferItems: [],
     store: settings.store,
     printer: settings.printer,
+    receipt: settings.receipt,
+    printPrefs: settings.printPrefs,
     roles: [],
     users: [],
   };
@@ -498,7 +520,12 @@ export function createMockRepo(): Repo {
     try {
       localStorage.setItem(
         SETTINGS_KEY,
-        JSON.stringify({ store: db.store, printer: db.printer }),
+        JSON.stringify({
+          store: db.store,
+          printer: db.printer,
+          receipt: db.receipt,
+          printPrefs: db.printPrefs,
+        }),
       );
     } catch {
       /* abaikan bila localStorage tak tersedia */
@@ -1812,6 +1839,24 @@ export function createMockRepo(): Repo {
             openDrawer: cfg.openDrawer,
           }
         : null;
+      persistSettings();
+    },
+
+    async getReceiptConfig() {
+      return db.receipt;
+    },
+
+    async setReceiptConfig(cfg: ReceiptConfig) {
+      db.receipt = mergeReceiptConfig(cfg);
+      persistSettings();
+    },
+
+    async getPrintPrefs() {
+      return db.printPrefs;
+    },
+
+    async setPrintPrefs(prefs: PrintPrefs) {
+      db.printPrefs = mergePrintPrefs(prefs);
       persistSettings();
     },
 

@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { calcTotals, type CartLine } from "@/domain/cart";
 import { formatRupiah } from "@/domain/format";
 import { formatReceiptText, type ReceiptData } from "@/domain/receipt";
-import { printReceipt } from "@/services/printing";
+import { printReceipt, printReceiptSystem } from "@/services/printing";
 import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useAuth } from "@/app/auth";
 import { resolveUnitPrice } from "@/domain/pricing";
-import type { PayMethod, VariantRow } from "@/domain/types";
+import { DEFAULT_PRINT_PREFS, type PayMethod, type VariantRow } from "@/domain/types";
 import { MinusIcon, PlusIcon } from "@/components";
 import { ProductGrid } from "./ProductGrid";
 import { PaymentDialog, type SaleResult } from "./PaymentDialog";
@@ -35,6 +35,8 @@ export function KasirPage() {
     error: productsError,
   } = useAsyncData(() => getRepo().then((r) => r.listCatalog()));
   const { data: groups } = useAsyncData(() => getRepo().then((r) => r.listCustomerGroups()));
+  const { data: receiptCfg } = useAsyncData(() => getRepo().then((r) => r.getReceiptConfig()));
+  const { data: printPrefs } = useAsyncData(() => getRepo().then((r) => r.getPrintPrefs()));
 
   const [lines, setLines] = useState<CartLine[]>([]);
   const [query, setQuery] = useState("");
@@ -59,6 +61,7 @@ export function KasirPage() {
   const [payBusy, setPayBusy] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const [saleResult, setSaleResult] = useState<SaleResult | null>(null);
+  const [lastReceiptData, setLastReceiptData] = useState<ReceiptData | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const totals = useMemo(() => calcTotals(lines), [lines]);
@@ -173,6 +176,24 @@ export function KasirPage() {
     setPayOpen(true);
   }
 
+  // Cetak struk sesuai preferensi (metode thermal/sistem/tanpa). Kembalikan catatan hasil.
+  async function printByPrefs(data: ReceiptData): Promise<string | null> {
+    const prefs = printPrefs ?? DEFAULT_PRINT_PREFS;
+    const cfg = receiptCfg ?? undefined;
+    if (prefs.method === "none") return null;
+    if (prefs.method === "system") {
+      printReceiptSystem(formatReceiptText(data, cfg));
+      return "Dialog cetak dibuka.";
+    }
+    if (!printer) return "Printer thermal belum diatur (Pengaturan).";
+    try {
+      await printReceipt(data, printer, cfg, prefs.copies);
+      return "Struk tercetak.";
+    } catch (err) {
+      return err instanceof Error ? err.message : "Gagal mencetak struk.";
+    }
+  }
+
   async function handlePay(method: PayMethod, paid: number) {
     setPayError(null);
     if (!lines.length) return;
@@ -204,21 +225,15 @@ export function KasirPage() {
         change: sale.change,
       };
 
-      let printNote: string | null = null;
-      if (printer) {
-        try {
-          await printReceipt(data, printer);
-          printNote = "Struk tercetak.";
-        } catch (err) {
-          printNote = err instanceof Error ? err.message : "Gagal mencetak struk.";
-        }
-      }
+      setLastReceiptData(data);
+      const prefs = printPrefs ?? DEFAULT_PRINT_PREFS;
+      const printNote = prefs.autoPrint ? await printByPrefs(data) : null;
 
       setSaleResult({
         change: sale.change,
         method,
         paid: sale.paid,
-        receiptText: formatReceiptText(data),
+        receiptText: formatReceiptText(data, receiptCfg ?? undefined),
         printNote,
       });
       reloadProducts(); // perbarui badge stok
@@ -420,6 +435,13 @@ export function KasirPage() {
           onPay={handlePay}
           onClose={() => setPayOpen(false)}
           onNewTransaction={newTransaction}
+          onReprint={
+            (printPrefs?.method ?? "thermal") !== "none"
+              ? () => {
+                  if (lastReceiptData) printByPrefs(lastReceiptData);
+                }
+              : undefined
+          }
         />
       )}
     </div>

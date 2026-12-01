@@ -49,6 +49,7 @@ const NAV: NavNode[] = [
     Icon: SlidersIcon,
     children: [
       { to: "/pengaturan", label: "Pengaturan", Icon: GearIcon, permission: "pengaturan.manage" },
+      { to: "/struk", label: "Desain Struk", Icon: ReceiptIcon, permission: "pengaturan.manage" },
       { to: "/pengguna", label: "Pengguna", Icon: UsersIcon, permission: "users.manage" },
       { to: "/peran", label: "Peran & Hak Akses", Icon: ShieldIcon, permission: "roles.manage" },
     ],
@@ -186,7 +187,7 @@ export function AppLayout() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-app text-ink">
+    <div className="flex h-full overflow-hidden bg-app text-ink">
       {/* Backdrop (mobile) */}
       {mobileOpen && (
         <div
@@ -521,6 +522,14 @@ function TrendingDownIcon({ className }: { className?: string }) {
     <IconBase className={className}>
       <path d="m3 7 7 7 4-4 7 7" />
       <path d="M21 17v-5h-5" />
+    </IconBase>
+  );
+}
+function ReceiptIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M4 3v18l2.5-1.5L9 21l2.5-1.5L14 21l2.5-1.5L19 21V3l-2.5 1.5L14 3l-2.5 1.5L9 3 6.5 4.5 4 3Z" />
+      <path d="M8 8h8M8 12h8M8 16h5" />
     </IconBase>
   );
 }

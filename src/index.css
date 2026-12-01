@@ -41,6 +41,9 @@ html,
 body,
 #root {
   height: 100%;
+  /* App shell: dokumen tidak ikut ter-scroll — hanya area konten (<main>) yang
+     scroll, sehingga sidebar & header tetap di tempat. */
+  overflow: hidden;
 }
 
 body {
@@ -136,6 +139,26 @@ select:focus-visible,
   .print-label {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+  /* Struk via dialog printer sistem (printReceiptSystem). */
+  .receipt-print-area,
+  .receipt-print-area * {
+    visibility: visible !important;
+  }
+  .receipt-print-area {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100%;
+    background: #fff;
+    color: #000;
+  }
+  .receipt-print-area pre {
+    margin: 0;
+    white-space: pre;
+    font-family: ui-monospace, "Consolas", "Courier New", monospace;
+    font-size: 12px;
+    line-height: 1.4;
   }
   .no-print {
     display: none !important;

@@ -27,6 +27,7 @@ export function PaymentDialog({
   onPay,
   onClose,
   onNewTransaction,
+  onReprint,
 }: {
   total: number;
   busy: boolean;
@@ -35,6 +36,7 @@ export function PaymentDialog({
   onPay: (method: PayMethod, paid: number) => void;
   onClose: () => void;
   onNewTransaction: () => void;
+  onReprint?: () => void;
 }) {
   const [method, setMethod] = useState<PayMethod>("CASH");
   const [paid, setPaid] = useState(0);
@@ -108,7 +110,11 @@ export function PaymentDialog({
         aria-label={result ? "Pembayaran berhasil" : "Pembayaran"}
       >
         {result ? (
-          <SuccessView result={result} onNewTransaction={onNewTransaction} />
+          <SuccessView
+            result={result}
+            onNewTransaction={onNewTransaction}
+            onReprint={onReprint}
+          />
         ) : (
           <PayView
             total={total}
@@ -362,9 +368,11 @@ function NumKey({
 function SuccessView({
   result,
   onNewTransaction,
+  onReprint,
 }: {
   result: SaleResult;
   onNewTransaction: () => void;
+  onReprint?: () => void;
 }) {
   return (
     <>
@@ -401,7 +409,16 @@ function SuccessView({
         </details>
       </div>
 
-      <footer className="border-t border-line p-4">
+      <footer className="space-y-2 border-t border-line p-4">
+        {onReprint && (
+          <button
+            type="button"
+            onClick={onReprint}
+            className="w-full rounded-2xl border border-line py-3 text-sm font-semibold text-ink transition hover:bg-subtle"
+          >
+            Cetak Struk
+          </button>
+        )}
         <button
           type="button"
           onClick={onNewTransaction}

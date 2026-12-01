@@ -314,6 +314,144 @@ export interface PrinterConfig {
   openDrawer: boolean; // buka laci kas setelah cetak
 }
 
+/** Bagian struk yang bisa diurutkan ulang. */
+export type ReceiptSectionKey = "logo" | "header" | "info" | "items" | "totals" | "footer";
+export const RECEIPT_SECTION_ORDER: ReceiptSectionKey[] = [
+  "logo",
+  "header",
+  "info",
+  "items",
+  "totals",
+  "footer",
+];
+
+/** Template/desain struk yang dapat dikustomisasi (disimpan di Setting key 'receipt'). */
+export interface ReceiptConfig {
+  paperWidth: 32 | 48; // 58mm = 32 kolom, 80mm = 48 kolom
+  headerAlign: "center" | "left";
+  headerExtra: string; // baris tambahan header (multi-baris via "\n")
+  showAddress: boolean; // tampilkan alamat toko
+  showPhone: boolean; // tampilkan telepon toko
+  showLogo: boolean; // tampilkan & cetak logo
+  logoDataUrl: string | null; // gambar logo (data URL); dicetak sbg raster monokrom
+  sectionOrder: ReceiptSectionKey[]; // urutan bagian struk
+  show: {
+    number: boolean;
+    dateTime: boolean;
+    cashier: boolean;
+    itemDetail: boolean; // rincian "qty x harga" per item
+    subtotal: boolean;
+    discount: boolean; // hanya tampil bila nilai > 0
+    tax: boolean; // hanya tampil bila nilai > 0
+    payments: boolean;
+    change: boolean;
+  };
+  labels: {
+    number: string;
+    dateTime: string;
+    cashier: string;
+    subtotal: string;
+    discount: string;
+    tax: string;
+    total: string;
+    change: string;
+  };
+  itemLayout: "two-line" | "one-line";
+  footerText: string; // ucapan/catatan footer (multi-baris via "\n")
+}
+
+/** Default struk — mencerminkan format lama agar kompatibel. */
+export const DEFAULT_RECEIPT_CONFIG: ReceiptConfig = {
+  paperWidth: 32,
+  headerAlign: "center",
+  headerExtra: "",
+  showAddress: true,
+  showPhone: true,
+  showLogo: false,
+  logoDataUrl: null,
+  sectionOrder: [...RECEIPT_SECTION_ORDER],
+  show: {
+    number: true,
+    dateTime: true,
+    cashier: true,
+    itemDetail: true,
+    subtotal: true,
+    discount: true,
+    tax: true,
+    payments: true,
+    change: true,
+  },
+  labels: {
+    number: "No",
+    dateTime: "Waktu",
+    cashier: "Kasir",
+    subtotal: "Subtotal",
+    discount: "Diskon",
+    tax: "Pajak",
+    total: "TOTAL",
+    change: "Kembali",
+  },
+  itemLayout: "two-line",
+  footerText: "Terima kasih telah berbelanja",
+};
+
+/** Pastikan urutan bagian valid: semua kunci ada tepat sekali, buang yang asing. */
+export function normalizeSectionOrder(
+  order: ReceiptSectionKey[] | null | undefined,
+): ReceiptSectionKey[] {
+  const seen = new Set<ReceiptSectionKey>();
+  const out: ReceiptSectionKey[] = [];
+  for (const k of order ?? []) {
+    if (RECEIPT_SECTION_ORDER.includes(k) && !seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  for (const k of RECEIPT_SECTION_ORDER) if (!seen.has(k)) out.push(k);
+  return out;
+}
+
+/** Metode pencetakan struk saat transaksi selesai. */
+export type PrintMethod = "thermal" | "system" | "none";
+
+/** Preferensi pencetakan (disimpan di Setting key 'printPrefs'). */
+export interface PrintPrefs {
+  method: PrintMethod; // thermal (ESC/POS), system (dialog OS), none (digital)
+  autoPrint: boolean; // cetak otomatis setelah transaksi (vs tombol manual)
+  copies: number; // jumlah salinan (thermal), 1..3
+}
+
+export const DEFAULT_PRINT_PREFS: PrintPrefs = {
+  method: "thermal",
+  autoPrint: true,
+  copies: 1,
+};
+
+export function mergePrintPrefs(p: Partial<PrintPrefs> | null | undefined): PrintPrefs {
+  const d = DEFAULT_PRINT_PREFS;
+  if (!p) return d;
+  const method: PrintMethod =
+    p.method === "system" || p.method === "none" ? p.method : "thermal";
+  return {
+    method,
+    autoPrint: p.autoPrint ?? d.autoPrint,
+    copies: Math.min(3, Math.max(1, Math.round(p.copies ?? d.copies))),
+  };
+}
+
+/** Gabungkan config tersimpan (mungkin parsial/lama) di atas default. */
+export function mergeReceiptConfig(p: Partial<ReceiptConfig> | null | undefined): ReceiptConfig {
+  const d = DEFAULT_RECEIPT_CONFIG;
+  if (!p) return d;
+  return {
+    ...d,
+    ...p,
+    show: { ...d.show, ...(p.show ?? {}) },
+    labels: { ...d.labels, ...(p.labels ?? {}) },
+    sectionOrder: normalizeSectionOrder(p.sectionOrder),
+  };
+}
+
 export interface SalesReport {
   from: string; // ISO awal rentang
   to: string; // ISO akhir rentang

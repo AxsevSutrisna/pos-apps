@@ -29,10 +29,12 @@ import type {
   PayMethod,
   Permission,
   PrinterConfig,
+  PrintPrefs,
   ProductWithVariants,
   PurchaseOrderDetail,
   PurchaseOrderRow,
   PurchaseRow,
+  ReceiptConfig,
   SalesReport,
   StockLedgerRow,
   StockOpnameRow,
@@ -43,6 +45,7 @@ import type {
   VariantRow,
   Warehouse,
 } from "@/domain/types";
+import { mergePrintPrefs, mergeReceiptConfig } from "@/domain/types";
 import type {
   CreateProductFullInput,
   CreatePurchaseInput,
@@ -1779,6 +1782,50 @@ export async function createSqliteRepo(): Promise<Repo> {
       });
       await db.execute(
         "INSERT INTO Setting (key, value) VALUES ('printer', $1) ON CONFLICT(key) DO UPDATE SET value = $2",
+        [val, val],
+      );
+    },
+
+    async getReceiptConfig(): Promise<ReceiptConfig> {
+      const r = await db.select<{ value: string }[]>(
+        "SELECT value FROM Setting WHERE key = 'receipt'",
+      );
+      if (r[0]) {
+        try {
+          return mergeReceiptConfig(JSON.parse(r[0].value));
+        } catch {
+          /* fallback ke default */
+        }
+      }
+      return mergeReceiptConfig(null);
+    },
+
+    async setReceiptConfig(cfg: ReceiptConfig) {
+      const val = JSON.stringify(cfg);
+      await db.execute(
+        "INSERT INTO Setting (key, value) VALUES ('receipt', $1) ON CONFLICT(key) DO UPDATE SET value = $2",
+        [val, val],
+      );
+    },
+
+    async getPrintPrefs(): Promise<PrintPrefs> {
+      const r = await db.select<{ value: string }[]>(
+        "SELECT value FROM Setting WHERE key = 'printPrefs'",
+      );
+      if (r[0]) {
+        try {
+          return mergePrintPrefs(JSON.parse(r[0].value));
+        } catch {
+          /* fallback ke default */
+        }
+      }
+      return mergePrintPrefs(null);
+    },
+
+    async setPrintPrefs(prefs: PrintPrefs) {
+      const val = JSON.stringify(prefs);
+      await db.execute(
+        "INSERT INTO Setting (key, value) VALUES ('printPrefs', $1) ON CONFLICT(key) DO UPDATE SET value = $2",
         [val, val],
       );
     },

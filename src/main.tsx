@@ -17,6 +17,7 @@ import { SusutPage } from "@/features/susut/SusutPage";
 import { TransferPage } from "@/features/transfer/TransferPage";
 import { PembelianPage } from "@/features/pembelian/PembelianPage";
 import { PengaturanPage } from "@/features/pengaturan/PengaturanPage";
+import { StrukPage } from "@/features/struk/StrukPage";
 import { LaporanPage } from "@/features/laporan/LaporanPage";
 import { PenggunaPage } from "@/features/pengguna/PenggunaPage";
 import { PeranPage } from "@/features/peran/PeranPage";
@@ -111,6 +112,14 @@ const router = createHashRouter([
         element: (
           <Protected permission="pengaturan.manage">
             <PengaturanPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/struk",
+        element: (
+          <Protected permission="pengaturan.manage">
+            <StrukPage />
           </Protected>
         ),
       },

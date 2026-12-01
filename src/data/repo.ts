@@ -11,10 +11,12 @@ import type {
   PayMethod,
   Permission,
   PrinterConfig,
+  PrintPrefs,
   ProductWithVariants,
   PurchaseOrderDetail,
   PurchaseOrderRow,
   PurchaseRow,
+  ReceiptConfig,
   Role,
   Sale,
   SalesReport,
@@ -250,6 +252,10 @@ export interface Repo {
   setStore(info: StoreInfo): Promise<void>;
   getPrinterConfig(): Promise<PrinterConfig | null>;
   setPrinterConfig(cfg: PrinterConfig | null): Promise<void>;
+  getReceiptConfig(): Promise<ReceiptConfig>;
+  setReceiptConfig(cfg: ReceiptConfig): Promise<void>;
+  getPrintPrefs(): Promise<PrintPrefs>;
+  setPrintPrefs(prefs: PrintPrefs): Promise<void>;
   getSalesReport(fromISO: string, toISO: string): Promise<SalesReport>;
   listUsers(): Promise<User[]>;
   login(username: string, pin: string): Promise<User | null>;
