@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { formatRupiah } from "@/domain/format";
 import { resolveUnitPrice } from "@/domain/pricing";
 import type { ProductUnit, ProductWithVariants, VariantRow } from "@/domain/types";
-import { Modal } from "@/components";
+import { Modal, ErrorState, StockBadge } from "@/components";
 
 // Palet warna lembut untuk color-coding kategori (membantu kasir menghafal posisi).
 const CATEGORY_COLORS = [
@@ -38,12 +38,16 @@ function unitsOf(p: ProductWithVariants): ProductUnit[] {
 export function ProductGrid({
   products,
   loading,
+  error,
+  onRetry,
   query,
   groupId,
   onAdd,
 }: {
   products: ProductWithVariants[];
   loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   query: string;
   groupId: string;
   onAdd: (v: VariantRow, unit: ProductUnit) => void;
@@ -104,7 +108,9 @@ export function ProductGrid({
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
-        {loading ? (
+        {error ? (
+          <ErrorState message={error} onRetry={onRetry} />
+        ) : loading ? (
           <p className="p-8 text-center text-ink-faint">Memuat produk…</p>
         ) : filtered.length === 0 ? (
           <p className="p-8 text-center text-ink-faint">
@@ -154,7 +160,7 @@ function CategoryTab({
       aria-selected={active}
       onClick={onClick}
       className={`flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-        active ? "bg-blue-600 text-white shadow-card" : "bg-subtle text-ink-muted hover:bg-line"
+        active ? "bg-brand-600 text-white shadow-card" : "bg-subtle text-ink-muted hover:bg-line"
       }`}
     >
       {dot && <span className={`h-2.5 w-2.5 rounded-full ${dot}`} aria-hidden="true" />}
@@ -218,7 +224,7 @@ function ProductCard({
         <span className="text-base font-bold tabular-nums text-brand-600 dark:text-brand-400">
           {multiVariant ? `dari ${formatRupiah(minPrice)}` : formatRupiah(minPrice)}
         </span>
-        <StockTag stock={totalStock} unit={p.unit} />
+        <StockBadge qty={totalStock} unit={p.unit} calm outText="Habis" className="shrink-0" />
       </div>
     </button>
   );
@@ -283,7 +289,14 @@ function ProductChooser({
                   <span className="shrink-0 text-sm font-bold tabular-nums text-brand-600 dark:text-brand-400">
                     {formatRupiah(resolveUnitPrice(v, baseUnit.name, baseUnit.factor, groupId))}
                   </span>
-                  <StockTag stock={v.stock} unit={product.unit} min={v.minStock} />
+                  <StockBadge
+                    qty={v.stock}
+                    unit={product.unit}
+                    min={v.minStock}
+                    calm
+                    outText="Habis"
+                    className="shrink-0"
+                  />
                 </button>
               );
             })
@@ -315,24 +328,3 @@ function ProductChooser({
   );
 }
 
-function StockTag({ stock, unit, min = 5 }: { stock: number; unit: string; min?: number }) {
-  if (stock <= 0) {
-    return (
-      <span className="shrink-0 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700 dark:bg-red-950 dark:text-red-300">
-        Habis
-      </span>
-    );
-  }
-  const low = stock <= min;
-  return (
-    <span
-      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-        low
-          ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
-          : "bg-subtle text-ink-muted"
-      }`}
-    >
-      {stock} {unit}
-    </span>
-  );
-}

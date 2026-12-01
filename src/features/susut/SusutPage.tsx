@@ -144,7 +144,7 @@ export function SusutPage() {
           <div className="mb-5 overflow-x-auto rounded-xl border border-line bg-card shadow-card">
             <table className="w-full min-w-[480px] text-sm">
               <thead>
-                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                <tr className="border-b border-line text-left text-xs text-ink-muted">
                   <th className="px-4 py-2.5 font-semibold">Alasan</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Keluar</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Masuk</th>
@@ -192,7 +192,7 @@ export function SusutPage() {
         <div className="max-h-[70vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[640px] text-sm">
             <thead className="sticky top-0 z-10 bg-card">
-              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+              <tr className="border-b border-line text-left text-xs text-ink-muted">
                 <th className="px-4 py-3 font-semibold">Waktu</th>
                 <th className="px-4 py-3 font-semibold">Produk / Varian</th>
                 <th className="px-4 py-3 font-semibold">Alasan</th>

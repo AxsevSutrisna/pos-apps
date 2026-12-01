@@ -265,7 +265,7 @@ function PaymentBreakdown({
       ) : (
         <table className="w-full text-sm">
           <thead>
-            <tr className="text-left text-xs uppercase tracking-wide text-ink-faint">
+            <tr className="text-left text-xs text-ink-faint">
               <th className="pb-2 font-semibold">Metode</th>
               <th className="pb-2 text-right font-semibold">Transaksi</th>
               <th className="pb-2 text-right font-semibold">Jumlah</th>
@@ -302,7 +302,7 @@ function RecentSales({ recent }: { recent: SalesReport["recent"] }) {
       <div className="overflow-x-auto">
         <table className="w-full min-w-[420px] text-sm">
           <thead>
-            <tr className="text-left text-xs uppercase tracking-wide text-ink-faint">
+            <tr className="text-left text-xs text-ink-faint">
               <th className="pb-2 font-semibold">Nomor</th>
               <th className="pb-2 font-semibold">Waktu</th>
               <th className="pb-2 text-right font-semibold">Total</th>

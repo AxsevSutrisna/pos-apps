@@ -250,7 +250,7 @@ export function ProductImportDialog({
           <div className="max-h-[48vh] overflow-auto rounded-xl border border-line">
             <table className="w-full min-w-[640px] text-sm">
               <thead className="sticky top-0 z-10 bg-card">
-                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                <tr className="border-b border-line text-left text-xs text-ink-muted">
                   <th className="px-3 py-2 font-semibold">#</th>
                   <th className="px-3 py-2 font-semibold">Nama</th>
                   <th className="px-3 py-2 font-semibold">Kategori</th>
@@ -322,7 +322,7 @@ export function ProductImportDialog({
             <div className="max-h-[36vh] overflow-auto rounded-xl border border-line">
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-card">
-                  <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                  <tr className="border-b border-line text-left text-xs text-ink-muted">
                     <th className="px-3 py-2 font-semibold">#</th>
                     <th className="px-3 py-2 font-semibold">Nama</th>
                     <th className="px-3 py-2 font-semibold">Alasan</th>

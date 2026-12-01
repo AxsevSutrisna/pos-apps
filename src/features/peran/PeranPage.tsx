@@ -33,19 +33,7 @@ export function PeranPage() {
 
   const [showAdd, setShowAdd] = useState(false);
   const [edit, setEdit] = useState<RoleWithPermissions | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  async function handleDelete(r: RoleWithPermissions) {
-    setError(null);
-    if (!window.confirm(`Hapus peran "${r.name}"?`)) return;
-    try {
-      const repo = await getRepo();
-      await repo.deleteRole(r.id);
-      reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal menghapus peran");
-    }
-  }
+  const [del, setDel] = useState<RoleWithPermissions | null>(null);
 
   return (
     <div className="min-h-full">
@@ -58,10 +46,7 @@ export function PeranPage() {
         <div className="mb-4 flex items-center justify-between gap-3">
           <p className="text-sm text-ink-muted">{roles.length} peran</p>
           <button
-            onClick={() => {
-              setShowAdd(true);
-              setError(null);
-            }}
+            onClick={() => setShowAdd(true)}
             className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
           >
             + Tambah Peran
@@ -78,11 +63,8 @@ export function PeranPage() {
                 key={r.id}
                 role={r}
                 modules={modulesOf(r.permissions)}
-                onEdit={() => {
-                  setEdit(r);
-                  setError(null);
-                }}
-                onDelete={() => handleDelete(r)}
+                onEdit={() => setEdit(r)}
+                onDelete={() => setDel(r)}
               />
             ))}
           </div>
@@ -97,7 +79,6 @@ export function PeranPage() {
             setShowAdd(false);
             reload();
           }}
-          onError={setError}
         />
       )}
       {edit && (
@@ -109,13 +90,17 @@ export function PeranPage() {
             setEdit(null);
             reload();
           }}
-          onError={setError}
         />
       )}
-      {error && (
-        <p className="fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-lg">
-          {error}
-        </p>
+      {del && (
+        <DeleteRoleDialog
+          role={del}
+          onClose={() => setDel(null)}
+          onDeleted={() => {
+            setDel(null);
+            reload();
+          }}
+        />
       )}
     </div>
   );
@@ -135,7 +120,7 @@ function Tag({
         ? "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
         : "bg-subtle text-ink-muted";
   return (
-    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${cls}`}>
+    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${cls}`}>
       {children}
     </span>
   );
@@ -253,19 +238,18 @@ function RoleDialog({
   role,
   onClose,
   onSaved,
-  onError,
 }: {
   permissions: Permission[];
   role?: RoleWithPermissions;
   onClose: () => void;
   onSaved: () => void;
-  onError: (msg: string | null) => void;
 }) {
   const isEdit = !!role;
   const isSuper = role?.isSuperadmin ?? false;
   const isSystem = role?.isSystem ?? false;
 
   const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState(role?.name ?? "");
   const [selected, setSelected] = useState<Set<string>>(
     new Set(role?.permissions ?? []),
@@ -303,7 +287,7 @@ function RoleDialog({
       onClose();
       return;
     }
-    onError(null);
+    setError(null);
     setPending(true);
     try {
       const repo = await getRepo();
@@ -312,7 +296,7 @@ function RoleDialog({
       else await repo.createRole(input);
       onSaved();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Gagal menyimpan peran");
+      setError(err instanceof Error ? err.message : "Gagal menyimpan peran");
     } finally {
       setPending(false);
     }
@@ -354,6 +338,14 @@ function RoleDialog({
               </div>
             ) : (
               <div className="space-y-5">
+                {error && (
+                  <p
+                    role="alert"
+                    className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300"
+                  >
+                    {error}
+                  </p>
+                )}
                 {/* Nama peran */}
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-ink-muted">
@@ -390,7 +382,7 @@ function RoleDialog({
                       return (
                         <div key={module} className="overflow-hidden rounded-xl border border-line">
                           <div className="flex items-center justify-between bg-subtle px-3 py-2">
-                            <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                            <p className="text-xs font-semibold text-ink-muted">
                               {module}
                             </p>
                             <button
@@ -413,10 +405,10 @@ function RoleDialog({
                                     type="checkbox"
                                     checked={on}
                                     onChange={() => toggle(p.key)}
-                                    className="sr-only"
+                                    className="peer sr-only"
                                   />
                                   <span
-                                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+                                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500/40 peer-focus-visible:ring-offset-2 ${
                                       on
                                         ? "border-brand-600 bg-brand-600 text-white"
                                         : "border-line bg-card"
@@ -436,6 +428,79 @@ function RoleDialog({
                 </div>
               </div>
             )}
+    </Modal>
+  );
+}
+
+function DeleteRoleDialog({
+  role,
+  onClose,
+  onDeleted,
+}: {
+  role: RoleWithPermissions;
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function confirm() {
+    setError(null);
+    setPending(true);
+    try {
+      const repo = await getRepo();
+      await repo.deleteRole(role.id);
+      onDeleted();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menghapus peran");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Hapus Peran"
+      subtitle={role.name}
+      onClose={onClose}
+      busy={pending}
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 rounded-xl border border-line py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            onClick={confirm}
+            disabled={pending}
+            className="flex-1 rounded-xl bg-red-600 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+          >
+            {pending ? "Menghapus…" : "Hapus Peran"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-ink">
+          Hapus peran <b>{role.name}</b>? Tindakan ini tidak dapat dibatalkan.
+        </p>
+        <p className="text-sm text-ink-muted">
+          Peran yang masih dipakai pengguna tidak dapat dihapus. Pindahkan dulu pengguna ke
+          peran lain bila perlu.
+        </p>
+        {error && (
+          <p
+            role="alert"
+            className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300"
+          >
+            {error}
+          </p>
+        )}
+      </div>
     </Modal>
   );
 }

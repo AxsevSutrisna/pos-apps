@@ -137,7 +137,7 @@ export function ReorderPage() {
         <div className="max-h-[70vh] overflow-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[720px] text-sm">
             <thead className="sticky top-0 z-10 bg-card">
-              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+              <tr className="border-b border-line text-left text-xs text-ink-muted">
                 <th className="px-4 py-3 font-semibold">Produk / Varian</th>
                 <th className="px-4 py-3 font-semibold">Kategori</th>
                 <th className="px-4 py-3 text-right font-semibold">Stok</th>

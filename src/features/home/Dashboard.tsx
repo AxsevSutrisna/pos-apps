@@ -3,6 +3,7 @@ import { getRepo } from "@/data/repo";
 import { useAuth } from "@/app/auth";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { formatRupiah } from "@/domain/format";
+import { ErrorState } from "@/components";
 import type { SalesReport } from "@/domain/types";
 
 const RANGES = [
@@ -37,24 +38,33 @@ export function Dashboard() {
   const [report, setReport] = useState<SalesReport | null>(null);
   const [purchases, setPurchases] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    getRepo().then(async (r) => {
-      const [rep, pt] = await Promise.all([
-        r.getSalesReport(from, to),
-        r.purchasesTotal(from, to),
-      ]);
-      if (alive) {
-        setReport(rep);
-        setPurchases(pt);
-        setLoading(false);
-      }
-    });
+    setLoadError(null);
+    getRepo()
+      .then(async (r) => {
+        const [rep, pt] = await Promise.all([
+          r.getSalesReport(from, to),
+          r.purchasesTotal(from, to),
+        ]);
+        if (alive) {
+          setReport(rep);
+          setPurchases(pt);
+        }
+      })
+      .catch((e) => {
+        if (alive) setLoadError(e instanceof Error ? e.message : "Gagal memuat data");
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
     return () => {
       alive = false;
     };
-  }, [from, to]);
+  }, [from, to, tick]);
 
   const revenue = report?.revenue ?? 0;
   const profit = report?.estProfit ?? 0;
@@ -97,7 +107,7 @@ export function Dashboard() {
         {/* Header */}
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <p className="font-mono text-xs uppercase tracking-widest text-brand-600 dark:text-brand-400">
+            <p className="text-xs font-semibold text-brand-600 dark:text-brand-400">
               Ringkasan · {rangeLabel}
             </p>
             <h1 className="mt-1 text-2xl font-bold">{base?.store.name ?? "Dashboard"}</h1>
@@ -124,6 +134,14 @@ export function Dashboard() {
           </div>
         </div>
 
+        {loadError ? (
+          <ErrorState
+            message={loadError}
+            onRetry={() => setTick((t) => t + 1)}
+            className="mt-6 rounded-2xl border border-line bg-card shadow-card"
+          />
+        ) : (
+          <>
         {/* Stat tiles */}
         <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatTile
@@ -135,7 +153,7 @@ export function Dashboard() {
             loading={loading}
           />
           <StatTile
-            tone="blue"
+            tone="slate"
             icon={<TrendIcon />}
             label="Laba kotor (est.)"
             value={formatRupiah(profit)}
@@ -251,6 +269,8 @@ export function Dashboard() {
             )}
           </Card>
         </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -282,7 +302,6 @@ function Card({
 
 const TONES = {
   brand: "bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300",
-  blue: "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300",
   amber: "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300",
   slate: "bg-subtle text-ink-muted",
 };
@@ -308,7 +327,7 @@ function StatTile({
         <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${TONES[tone]}`}>
           {icon}
         </span>
-        <span className="text-xs font-medium uppercase tracking-wide text-ink-faint">{label}</span>
+        <span className="text-xs font-medium text-ink-faint">{label}</span>
       </div>
       <p className="mt-2 text-2xl font-bold tabular-nums">
         {loading ? <span className="text-ink-faint">…</span> : value}
@@ -351,14 +370,16 @@ function DailyBars({ daily }: { daily: SalesReport["daily"] }) {
               style={{ height: CH }}
             >
               <div
-                className={`group relative w-full rounded-t transition hover:opacity-90 ${
+                tabIndex={0}
+                aria-label={`${fmtFull(d.date)}: ${formatRupiah(d.revenue)}, ${d.count} transaksi`}
+                className={`group relative w-full rounded-t outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-brand-500/50 ${
                   d.revenue > 0 ? "bg-brand-600 dark:bg-brand-500" : "bg-subtle"
                 }`}
                 style={{ height: h }}
               >
-                {/* Popup nominal saat hover */}
+                {/* Popup nominal saat hover / fokus keyboard */}
                 <div
-                  className={`pointer-events-none absolute bottom-full z-20 mb-2 w-max rounded-lg border border-line bg-card px-3 py-2 text-left opacity-0 shadow-pop transition-opacity duration-150 group-hover:opacity-100 ${
+                  className={`pointer-events-none absolute bottom-full z-20 mb-2 w-max rounded-lg border border-line bg-card px-3 py-2 text-left opacity-0 shadow-pop transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 ${
                     first ? "left-0" : last ? "right-0" : "left-1/2 -translate-x-1/2"
                   }`}
                 >

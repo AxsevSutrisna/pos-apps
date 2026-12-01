@@ -188,7 +188,8 @@ export function ProdukPage() {
       </header>
 
       <div className="px-6 py-5">
-        <div className="mb-4 flex flex-wrap items-center gap-3">
+        <div className="mb-4 space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -218,12 +219,14 @@ export function ProdukPage() {
             <option value="active">Aktif</option>
             <option value="inactive">Nonaktif</option>
           </select>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-ink-muted">
             Nilai stok (modal):{" "}
             <b className="tabular-nums text-ink">{formatRupiah(totalStockValue)}</b>
           </p>
           {canManage && (
-            <>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={exportCsv}
                 className="shrink-0 rounded-lg border border-line px-4 py-2.5 text-sm font-medium transition hover:border-brand-500 hover:text-brand-600"
@@ -275,14 +278,15 @@ export function ProdukPage() {
               >
                 + Tambah Produk
               </button>
-            </>
+            </div>
           )}
+          </div>
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[720px] text-sm">
             <thead>
-              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+              <tr className="border-b border-line text-left text-xs text-ink-muted">
                 <th className="px-4 py-3 font-semibold">Produk / Varian</th>
                 <th className="px-4 py-3 font-semibold">Kategori</th>
                 <th className="px-4 py-3 text-right font-semibold">Harga Jual</th>
@@ -821,10 +825,10 @@ function VariantDialog({
               type="checkbox"
               checked={isActive}
               onChange={(e) => setIsActive(e.target.checked)}
-              className="sr-only"
+              className="peer sr-only"
             />
             <span
-              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500/40 peer-focus-visible:ring-offset-2 ${
                 isActive ? "border-brand-600 bg-brand-600 text-white" : "border-line bg-card"
               }`}
             >
@@ -1005,7 +1009,7 @@ function ProductDetailDialog({
           <div className="overflow-x-auto rounded-xl border border-line">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                <tr className="border-b border-line text-left text-xs text-ink-muted">
                   <th className="px-3 py-2 font-semibold">Varian</th>
                   <th className="px-3 py-2 text-right font-semibold">Stok</th>
                   <th className="px-3 py-2 text-right font-semibold">HPP</th>
@@ -1051,7 +1055,7 @@ function ProductDetailDialog({
           <div className="max-h-[38vh] overflow-auto rounded-xl border border-line">
             <table className="w-full min-w-[480px] text-sm">
               <thead className="sticky top-0 z-10 bg-card">
-                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                <tr className="border-b border-line text-left text-xs text-ink-muted">
                   <th className="px-3 py-2 font-semibold">Waktu</th>
                   <th className="px-3 py-2 font-semibold">Varian</th>
                   <th className="px-3 py-2 font-semibold">Jenis</th>
@@ -1590,7 +1594,7 @@ function PriceDialog({
         <div className="overflow-x-auto rounded-xl border border-line">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+              <tr className="border-b border-line text-left text-xs text-ink-muted">
                 <th className="px-3 py-2 font-semibold">Satuan</th>
                 {groups.map((g) => (
                   <th key={g.id} className="px-3 py-2 text-right font-semibold">
@@ -1717,10 +1721,10 @@ function EditProductDialog({
             type="checkbox"
             checked={isActive}
             onChange={(e) => setIsActive(e.target.checked)}
-            className="sr-only"
+            className="peer sr-only"
           />
           <span
-            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500/40 peer-focus-visible:ring-offset-2 ${
               isActive ? "border-brand-600 bg-brand-600 text-white" : "border-line bg-card"
             }`}
           >

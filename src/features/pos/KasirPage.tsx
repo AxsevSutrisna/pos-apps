@@ -32,6 +32,7 @@ export function KasirPage() {
     data: products,
     loading: productsLoading,
     reload: reloadProducts,
+    error: productsError,
   } = useAsyncData(() => getRepo().then((r) => r.listCatalog()));
   const { data: groups } = useAsyncData(() => getRepo().then((r) => r.listCustomerGroups()));
 
@@ -283,6 +284,8 @@ export function KasirPage() {
             <ProductGrid
               products={products ?? []}
               loading={productsLoading}
+              error={productsError}
+              onRetry={reloadProducts}
               query={query}
               groupId={groupId}
               onAdd={addToCart}
@@ -356,12 +359,10 @@ export function KasirPage() {
                       <QtyBtn onClick={() => setQty(key, l.qty - 1)} label="Kurangi">
                         <MinusIcon className="h-5 w-5" />
                       </QtyBtn>
-                      <input
-                        value={l.qty}
-                        onChange={(e) => setQty(key, parseInt(e.target.value) || 0)}
-                        inputMode="numeric"
-                        aria-label={`Jumlah ${l.name}`}
-                        className="h-11 w-12 rounded-lg border border-line bg-subtle text-center text-sm tabular-nums text-ink outline-none focus:border-brand-500 focus:bg-card"
+                      <QtyInput
+                        qty={l.qty}
+                        onChange={(n) => setQty(key, n)}
+                        label={`Jumlah ${l.name}`}
                       />
                       <QtyBtn onClick={() => setQty(key, l.qty + 1)} label="Tambah">
                         <PlusIcon className="h-5 w-5" />
@@ -437,16 +438,14 @@ function Header({ printerReady }: { printerReady: boolean }) {
       <h1 className="text-base font-bold">Kasir</h1>
 
       <div className="ml-auto flex items-center gap-4 text-sm">
-        <span
-          className="flex items-center gap-1.5 text-ink-muted"
-          title={printerReady ? "Printer siap" : "Printer belum diatur"}
-        >
+        <span className="flex items-center gap-1.5 text-ink-muted">
           <span
             className={`h-2.5 w-2.5 rounded-full ${
               printerReady ? "bg-emerald-500" : "bg-ink-faint"
             }`}
+            aria-hidden="true"
           />
-          Printer
+          Printer {printerReady ? "siap" : "belum diatur"}
         </span>
         <span className="hidden tabular-nums text-ink-faint sm:inline">
           {clock.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}
@@ -482,6 +481,40 @@ function QtyBtn({
     >
       {children}
     </button>
+  );
+}
+
+/** Input jumlah keranjang: mengosongkan field tidak menghapus baris (hapus
+ * hanya lewat tombol kurang/hapus). Hanya menyimpan nilai ≥ 1 ke keranjang. */
+function QtyInput({
+  qty,
+  onChange,
+  label,
+}: {
+  qty: number;
+  onChange: (n: number) => void;
+  label: string;
+}) {
+  const [text, setText] = useState(String(qty));
+  useEffect(() => {
+    setText(String(qty));
+  }, [qty]);
+  return (
+    <input
+      value={text}
+      onChange={(e) => {
+        const raw = e.target.value.replace(/[^\d]/g, "");
+        setText(raw);
+        const n = parseInt(raw, 10);
+        if (raw !== "" && n >= 1) onChange(n);
+      }}
+      onBlur={() => {
+        if (text === "" || parseInt(text, 10) < 1) setText(String(qty));
+      }}
+      inputMode="numeric"
+      aria-label={label}
+      className="h-11 w-12 rounded-lg border border-line bg-subtle text-center text-sm tabular-nums text-ink outline-none focus:border-brand-500 focus:bg-card"
+    />
   );
 }
 

@@ -291,10 +291,10 @@ export function ProductForm({
               type="checkbox"
               checked={hasVariants}
               onChange={(e) => setHasVariants(e.target.checked)}
-              className="sr-only"
+              className="peer sr-only"
             />
             <span
-              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500/40 peer-focus-visible:ring-offset-2 ${
                 hasVariants ? "border-brand-600 bg-brand-600 text-white" : "border-line bg-card"
               }`}
             >
@@ -350,7 +350,7 @@ export function ProductForm({
                 <div className="max-h-[50vh] overflow-auto rounded-xl border border-line bg-card">
                   <table className="w-full min-w-[720px] text-sm">
                     <thead className="sticky top-0 z-10 bg-card">
-                      <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+                      <tr className="border-b border-line text-left text-xs text-ink-muted">
                         <th className="px-3 py-2.5 font-semibold">Varian</th>
                         <th className="px-3 py-2.5 font-semibold">SKU</th>
                         <th className="px-3 py-2.5 font-semibold">Barcode</th>

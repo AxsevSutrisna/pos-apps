@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getRepo, type RoleWithPermissions } from "@/data/repo";
 import type { User } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useClientPagination } from "@/hooks/useClientPagination";
-import { Field, Input, Modal, ModalFooter, Pagination, ErrorState } from "@/components";
+import { Field, Input, Modal, ModalFooter, Pagination, ErrorState, XIcon } from "@/components";
 
 export function PenggunaPage() {
   const { data, loading, reload, error: loadError } = useAsyncData(async () => {
@@ -37,6 +37,24 @@ export function PenggunaPage() {
 
   const { pageRows, page, setPage, pageCount, pageSize, setPageSize, total } =
     useClientPagination(filtered, `${query}|${roleFilter}|${statusFilter}`, 10);
+
+  async function toggleActive(u: User) {
+    setError(null);
+    try {
+      const repo = await getRepo();
+      await repo.updateUser({ id: u.id, isActive: !u.isActive });
+      reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal mengubah status");
+    }
+  }
+
+  // Toast error auto-hilang setelah beberapa detik (selain bisa ditutup manual).
+  useEffect(() => {
+    if (!error) return;
+    const t = setTimeout(() => setError(null), 5000);
+    return () => clearTimeout(t);
+  }, [error]);
 
   return (
     <div className="min-h-full">
@@ -94,7 +112,7 @@ export function PenggunaPage() {
         <div className="overflow-x-auto rounded-xl border border-line bg-card shadow-card">
           <table className="w-full min-w-[560px] text-sm">
             <thead>
-              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
+              <tr className="border-b border-line text-left text-xs text-ink-muted">
                 <th className="px-4 py-3 font-semibold">Nama</th>
                 <th className="px-4 py-3 font-semibold">Username</th>
                 <th className="px-4 py-3 font-semibold">Peran</th>
@@ -140,16 +158,24 @@ export function PenggunaPage() {
                         <span className="text-ink-faint">Nonaktif</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => {
-                          setEdit(u);
-                          setError(null);
-                        }}
-                        className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
-                      >
-                        Ubah
-                      </button>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          onClick={() => toggleActive(u)}
+                          className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink-muted transition hover:border-brand-500 hover:text-brand-600"
+                        >
+                          {u.isActive ? "Nonaktifkan" : "Aktifkan"}
+                        </button>
+                        <button
+                          onClick={() => {
+                            setEdit(u);
+                            setError(null);
+                          }}
+                          className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium transition hover:border-brand-500 hover:text-brand-600"
+                        >
+                          Ubah
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -177,7 +203,6 @@ export function PenggunaPage() {
             setShowAdd(false);
             reload();
           }}
-          onError={setError}
         />
       )}
       {edit && (
@@ -189,13 +214,23 @@ export function PenggunaPage() {
             setEdit(null);
             reload();
           }}
-          onError={setError}
         />
       )}
       {error && (
-        <p className="fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-lg">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-lg"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            aria-label="Tutup pesan"
+            className="-mr-1 rounded p-1 text-white/80 transition hover:bg-white/20 hover:text-white"
+          >
+            <XIcon className="h-4 w-4" />
+          </button>
+        </div>
       )}
     </div>
   );
@@ -206,16 +241,15 @@ function UserDialog({
   user,
   onClose,
   onSaved,
-  onError,
 }: {
   roles: RoleWithPermissions[];
   user?: User;
   onClose: () => void;
   onSaved: () => void;
-  onError: (msg: string | null) => void;
 }) {
   const isEdit = !!user;
   const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState(user?.name ?? "");
   const [username, setUsername] = useState(user?.username ?? "");
   const [roleId, setRoleId] = useState(user?.roleId || roles[0]?.id || "");
@@ -224,7 +258,7 @@ function UserDialog({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    onError(null);
+    setError(null);
     setPending(true);
     try {
       const repo = await getRepo();
@@ -241,7 +275,7 @@ function UserDialog({
       }
       onSaved();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Gagal menyimpan pengguna");
+      setError(err instanceof Error ? err.message : "Gagal menyimpan pengguna");
     } finally {
       setPending(false);
     }
@@ -263,6 +297,14 @@ function UserDialog({
       }
     >
       <div className="space-y-3">
+        {error && (
+          <p
+            role="alert"
+            className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300"
+          >
+            {error}
+          </p>
+        )}
         <Field label="Nama *">
           <Input value={name} onChange={setName} autoFocus required />
         </Field>
@@ -291,10 +333,10 @@ function UserDialog({
               type="checkbox"
               checked={isActive}
               onChange={(e) => setIsActive(e.target.checked)}
-              className="sr-only"
+              className="peer sr-only"
             />
             <span
-              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500/40 peer-focus-visible:ring-offset-2 ${
                 isActive ? "border-brand-600 bg-brand-600 text-white" : "border-line bg-card"
               }`}
             >
