@@ -5,7 +5,7 @@ import { useClientPagination } from "@/hooks/useClientPagination";
 import { formatRupiah } from "@/domain/format";
 import { downloadText, toCSV } from "@/domain/csv";
 import type { AdjustmentRow } from "@/domain/types";
-import { Pagination } from "@/components";
+import { Pagination, ErrorState } from "@/components";
 
 const RANGES = [
   { days: 7, label: "7 hari" },
@@ -24,7 +24,9 @@ function fmtAt(iso: string): string {
 }
 
 export function SusutPage() {
-  const { data, loading } = useAsyncData(() => getRepo().then((r) => r.listAdjustments(1000)));
+  const { data, loading, reload, error: loadError } = useAsyncData(() =>
+    getRepo().then((r) => r.listAdjustments(1000)),
+  );
   const all = data ?? [];
   const [days, setDays] = useState(30);
   const [query, setQuery] = useState("");
@@ -84,7 +86,7 @@ export function SusutPage() {
     useClientPagination(filtered, `${days}|${query}`, 25);
 
   const label = (r: AdjustmentRow) =>
-    r.variantName && r.variantName !== "Default" && r.variantName !== "—"
+    r.variantName && r.variantName !== "Default" && r.variantName !== "–"
       ? `${r.productName} – ${r.variantName}`
       : r.productName;
 
@@ -199,7 +201,13 @@ export function SusutPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-0">
+                    <ErrorState message={loadError} onRetry={reload} />
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
@@ -224,7 +232,7 @@ export function SusutPage() {
                       {fmtAt(r.at)}
                     </td>
                     <td className="px-4 py-3 font-medium">{label(r)}</td>
-                    <td className="px-4 py-3 text-ink-muted">{r.reason ?? "—"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{r.reason ?? "–"}</td>
                     <td
                       className={`px-4 py-3 text-right font-semibold tabular-nums ${
                         r.qty < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"

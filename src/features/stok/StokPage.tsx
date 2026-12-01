@@ -4,7 +4,7 @@ import { useAsyncData } from "@/hooks/useAsyncData";
 import { useClientPagination } from "@/hooks/useClientPagination";
 import { formatRupiah } from "@/domain/format";
 import type { StockMovementType } from "@/domain/types";
-import { Pagination } from "@/components";
+import { Pagination, ErrorState } from "@/components";
 
 const TYPE_LABEL: Record<StockMovementType, string> = {
   SALE: "Penjualan",
@@ -36,7 +36,7 @@ function fmtAt(iso: string): string {
 }
 
 export function StokPage() {
-  const { data, loading } = useAsyncData(async () => {
+  const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const r = await getRepo();
     const [catalog, ledger] = await Promise.all([r.listCatalog(), r.listStockLedger(300)]);
     return { catalog, ledger };
@@ -135,7 +135,13 @@ export function StokPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-0">
+                    <ErrorState message={loadError} onRetry={reload} />
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
@@ -157,7 +163,7 @@ export function StokPage() {
                     </td>
                     <td className="px-4 py-3">
                       <p className="font-medium">{m.productName}</p>
-                      {m.variantName && m.variantName !== "Default" && m.variantName !== "—" && (
+                      {m.variantName && m.variantName !== "Default" && m.variantName !== "–" && (
                         <p className="text-xs text-ink-faint">{m.variantName}</p>
                       )}
                     </td>
@@ -176,9 +182,9 @@ export function StokPage() {
                       {m.qty > 0 ? "+" : ""}
                       {m.qty} {m.unitName}
                     </td>
-                    <td className="px-4 py-3 text-ink-muted">{m.warehouseName ?? "—"}</td>
-                    <td className="px-4 py-3 text-ink-muted">{m.ref ?? "—"}</td>
-                    <td className="px-4 py-3 text-ink-muted">{m.userName ?? "—"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{m.warehouseName ?? "–"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{m.ref ?? "–"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{m.userName ?? "–"}</td>
                   </tr>
                 ))
               )}

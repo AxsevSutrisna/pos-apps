@@ -4,7 +4,7 @@ import { useAsyncData } from "@/hooks/useAsyncData";
 import { useClientPagination } from "@/hooks/useClientPagination";
 import { useAuth } from "@/app/auth";
 import type { ProductUnit, ProductWithVariants, Warehouse } from "@/domain/types";
-import { Field, Input, Modal, Pagination, ArrowLeftIcon, XIcon } from "@/components";
+import { Field, Input, Modal, Pagination, ErrorState, ArrowLeftIcon, XIcon } from "@/components";
 
 function fmtAt(iso: string): string {
   return new Date(iso).toLocaleString("id-ID", {
@@ -22,7 +22,7 @@ function baseUnits(p: ProductWithVariants): ProductUnit[] {
 
 export function TransferPage() {
   const { user } = useAuth();
-  const { data, loading, reload } = useAsyncData(async () => {
+  const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const r = await getRepo();
     const [transfers, warehouses, catalog] = await Promise.all([
       r.listTransfers(100),
@@ -134,7 +134,13 @@ export function TransferPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-0">
+                    <ErrorState message={loadError} onRetry={reload} />
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
@@ -160,12 +166,12 @@ export function TransferPage() {
                       {fmtAt(t.at)}
                     </td>
                     <td className="px-4 py-3">
-                      <span className="text-ink">{t.fromName ?? "—"}</span>
+                      <span className="text-ink">{t.fromName ?? "–"}</span>
                       <span className="mx-1 text-ink-faint">→</span>
-                      <span className="text-ink">{t.toName ?? "—"}</span>
+                      <span className="text-ink">{t.toName ?? "–"}</span>
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-ink-muted">{t.itemCount}</td>
-                    <td className="px-4 py-3 text-ink-muted">{t.note ?? "—"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{t.note ?? "–"}</td>
                   </tr>
                 ))
               )}
@@ -392,7 +398,7 @@ function TransferForm({
               onChange={(e) => setToId(e.target.value)}
               className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
             >
-              <option value="">— Pilih —</option>
+              <option value="">Pilih…</option>
               {warehouses
                 .filter((w) => w.id !== fromId)
                 .map((w) => (

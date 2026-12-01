@@ -2,10 +2,10 @@ import { useMemo, useState, type ReactNode } from "react";
 import { getRepo, type RoleWithPermissions } from "@/data/repo";
 import type { Permission } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
-import { Modal, ModalFooter } from "@/components";
+import { Modal, ModalFooter, ErrorState } from "@/components";
 
 export function PeranPage() {
-  const { data, loading, reload } = useAsyncData(async () => {
+  const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const repo = await getRepo();
     const [roles, permissions] = await Promise.all([
       repo.listRoles(),
@@ -67,7 +67,9 @@ export function PeranPage() {
             + Tambah Peran
           </button>
         </div>
-        {loading ? (
+        {loadError ? (
+          <ErrorState message={loadError} onRetry={reload} />
+        ) : loading ? (
           <p className="py-10 text-center text-ink-faint">Memuat…</p>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -319,7 +321,7 @@ function RoleDialog({
   return (
     <Modal
       title={isSuper ? role?.name ?? "Peran" : isEdit ? "Ubah Peran" : "Tambah Peran"}
-      subtitle={isSuper ? "Hanya lihat — akses penuh" : "Atur nama & hak akses modul"}
+      subtitle={isSuper ? "Hanya lihat, akses penuh" : "Atur nama & hak akses modul"}
       onClose={onClose}
       onSubmit={submit}
       size="lg"
@@ -368,7 +370,7 @@ function RoleDialog({
                   />
                   {isSystem && (
                     <p className="mt-1.5 text-xs text-ink-faint">
-                      Peran bawaan — nama terkunci, tapi hak aksesnya tetap bisa diatur.
+                      Peran bawaan: nama terkunci, tapi hak aksesnya tetap bisa diatur.
                     </p>
                   )}
                 </div>

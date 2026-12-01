@@ -145,7 +145,7 @@ export async function createSqliteRepo(): Promise<Repo> {
     username: u.username,
     isActive: !!u.isActive,
     roleId: u.roleId ?? "",
-    roleName: u.roleName ?? "—",
+    roleName: u.roleName ?? "–",
     isSuperadmin: !!u.isSuperadmin,
     permissions: u.isSuperadmin ? [] : u.roleId ? (permMap.get(u.roleId) ?? []) : [],
   });
@@ -706,7 +706,7 @@ export async function createSqliteRepo(): Promise<Repo> {
       return db.select<AdjustmentRow[]>(
         `SELECT m.id, m.at, m.reason, m.qty,
                 p.name AS productName, p.unit AS unit,
-                COALESCE(v.name, '—') AS variantName,
+                COALESCE(v.name, '–') AS variantName,
                 COALESCE(v.costPrice, 0) AS costPrice
          FROM StockMovement m
          JOIN Product p ON p.id = m.productId
@@ -722,7 +722,7 @@ export async function createSqliteRepo(): Promise<Repo> {
       return db.select<StockLedgerRow[]>(
         `SELECT m.id, m.at, m.type, m.qty, m.ref,
                 p.name AS productName,
-                COALESCE(v.name, '—') AS variantName,
+                COALESCE(v.name, '–') AS variantName,
                 p.unit AS unitName,
                 w.name AS warehouseName,
                 u.name AS userName
@@ -741,7 +741,7 @@ export async function createSqliteRepo(): Promise<Repo> {
       return db.select<StockLedgerRow[]>(
         `SELECT m.id, m.at, m.type, m.qty, m.ref,
                 p.name AS productName,
-                COALESCE(v.name, '—') AS variantName,
+                COALESCE(v.name, '–') AS variantName,
                 p.unit AS unitName,
                 w.name AS warehouseName,
                 u.name AS userName

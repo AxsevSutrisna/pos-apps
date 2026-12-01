@@ -4,7 +4,7 @@ import { useAsyncData } from "@/hooks/useAsyncData";
 import { useClientPagination } from "@/hooks/useClientPagination";
 import { formatRupiah } from "@/domain/format";
 import { downloadText, toCSV } from "@/domain/csv";
-import { Pagination } from "@/components";
+import { Pagination, ErrorState } from "@/components";
 
 type Row = {
   variantId: string;
@@ -19,7 +19,9 @@ type Row = {
 };
 
 export function ReorderPage() {
-  const { data, loading } = useAsyncData(() => getRepo().then((r) => r.listCatalog()));
+  const { data, loading, reload, error: loadError } = useAsyncData(() =>
+    getRepo().then((r) => r.listCatalog()),
+  );
   const catalog = data ?? [];
   const [query, setQuery] = useState("");
 
@@ -105,7 +107,7 @@ export function ReorderPage() {
       <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
         <h1 className="text-xl font-bold">Perlu Dipesan</h1>
         <p className="text-sm text-ink-muted">
-          Barang dengan stok di bawah ambang minimum — saran isi ulang
+          Barang dengan stok di bawah ambang minimum, dengan saran isi ulang
         </p>
       </header>
 
@@ -145,7 +147,13 @@ export function ReorderPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-0">
+                    <ErrorState message={loadError} onRetry={reload} />
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
@@ -154,7 +162,7 @@ export function ReorderPage() {
               ) : rows.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
-                    Semua stok aman — tak ada yang perlu dipesan. 👍
+                    Semua stok aman. Tidak ada yang perlu dipesan.
                   </td>
                 </tr>
               ) : pageRows.length === 0 ? (
@@ -170,7 +178,7 @@ export function ReorderPage() {
                       <p className="font-medium">{r.label}</p>
                       {r.sku && <p className="text-xs text-ink-faint tabular-nums">{r.sku}</p>}
                     </td>
-                    <td className="px-4 py-3 text-ink-muted">{r.categoryName ?? "—"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{r.categoryName ?? "–"}</td>
                     <td className="px-4 py-3 text-right">
                       <span
                         className={`font-semibold tabular-nums ${

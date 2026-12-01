@@ -139,7 +139,7 @@ export function Dashboard() {
             icon={<TrendIcon />}
             label="Laba kotor (est.)"
             value={formatRupiah(profit)}
-            sub={revenue > 0 ? `${Math.round((profit / revenue) * 100)}% margin` : "—"}
+            sub={revenue > 0 ? `${Math.round((profit / revenue) * 100)}% margin` : "–"}
             loading={loading}
           />
           <StatTile
@@ -191,7 +191,7 @@ export function Dashboard() {
             desc={`${habis.length} habis · ${menipis.length} menipis`}
           >
             {habis.length === 0 && menipis.length === 0 ? (
-              <Empty>Semua stok aman. 👍</Empty>
+              <Empty>Semua stok aman.</Empty>
             ) : (
               <ul className="divide-y divide-line">
                 {habis.map((p) => (
@@ -211,7 +211,7 @@ export function Dashboard() {
             {!report ? (
               <Skeleton h={160} />
             ) : deadStock.length === 0 ? (
-              <Empty>Semua produk bergerak. 🎉</Empty>
+              <Empty>Semua produk bergerak.</Empty>
             ) : (
               <ul className="divide-y divide-line">
                 {deadStock.slice(0, 6).map((p) => (

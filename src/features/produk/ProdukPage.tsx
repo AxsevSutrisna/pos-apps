@@ -14,7 +14,7 @@ import type {
 } from "@/domain/types";
 import { useAuth } from "@/app/auth";
 import { downloadText, toCSV } from "@/domain/csv";
-import { Field, Input, Modal, ModalFooter, Pagination, StockBadge } from "@/components";
+import { Field, Input, Modal, ModalFooter, Pagination, StockBadge, ErrorState } from "@/components";
 import { ProductImportDialog } from "./ProductImportDialog";
 import { ProductForm } from "./ProductForm";
 import { LabelPrintView } from "./LabelPrintView";
@@ -32,7 +32,7 @@ const ADJUST_REASONS = [
 export function ProdukPage() {
   const { can } = useAuth();
   const canManage = can("produk.manage");
-  const { data, loading, reload } = useAsyncData(async () => {
+  const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const r = await getRepo();
     const [catalog, groups, categoryList] = await Promise.all([
       r.listCatalog(),
@@ -291,7 +291,13 @@ export function ProdukPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-0">
+                    <ErrorState message={loadError} onRetry={reload} />
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
@@ -544,7 +550,7 @@ function ProductRows({
             </div>
           </div>
         </td>
-        <td className="px-4 py-3 text-ink-muted">{product.categoryName ?? "—"}</td>
+        <td className="px-4 py-3 text-ink-muted">{product.categoryName ?? "–"}</td>
         <td className="px-4 py-3 text-right tabular-nums">{priceLabel}</td>
         <td className="px-4 py-3 text-right">
           <StockBadge qty={totalStock} unit={product.unit} />
@@ -611,7 +617,7 @@ function ProductRows({
                 )}
               </p>
               <p className="text-xs text-ink-faint tabular-nums">
-                {v.sku ?? "—"}
+                {v.sku ?? "–"}
                 {v.barcode ? ` · ${v.barcode}` : ""}
                 {` · min ${v.minStock}`}
               </p>
@@ -635,7 +641,7 @@ function ProductRows({
                   </SubAction>
                 </div>
               ) : (
-                <span className="text-xs text-ink-faint">—</span>
+                <span className="text-xs text-ink-faint">–</span>
               )}
             </td>
           </tr>
@@ -1073,7 +1079,7 @@ function ProductDetailDialog({
                         {fmtMoveAt(m.at)}
                       </td>
                       <td className="px-3 py-1.5">
-                        {m.variantName && m.variantName !== "—" ? m.variantName : "—"}
+                        {m.variantName && m.variantName !== "–" ? m.variantName : "–"}
                       </td>
                       <td className="px-3 py-1.5 text-ink-muted">{MOVE_LABEL[m.type] ?? m.type}</td>
                       <td
@@ -1084,7 +1090,7 @@ function ProductDetailDialog({
                         {m.qty > 0 ? "+" : ""}
                         {m.qty}
                       </td>
-                      <td className="px-3 py-1.5 text-ink-faint">{m.ref ?? "—"}</td>
+                      <td className="px-3 py-1.5 text-ink-faint">{m.ref ?? "–"}</td>
                     </tr>
                   ))
                 )}
@@ -1690,7 +1696,7 @@ function EditProductDialog({
               onChange={(e) => setCategoryId(e.target.value)}
               className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
             >
-              <option value="">— Tanpa kategori —</option>
+              <option value="">Tanpa kategori</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}

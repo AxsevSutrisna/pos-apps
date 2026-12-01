@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 /**
  * Kerangka modal form standar (header + body scroll + footer menempel).
@@ -23,13 +23,47 @@ export function Modal({
   size?: "md" | "lg";
   busy?: boolean;
 }) {
-  // Esc untuk menutup (kecuali saat proses berjalan).
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Saat dibuka: pindahkan fokus ke dialog (kecuali anak sudah autoFocus).
+  // Saat ditutup: kembalikan fokus ke elemen pemicu.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    if (dialog && !dialog.contains(previouslyFocused)) dialog.focus();
+    return () => previouslyFocused?.focus?.();
+  }, []);
+
+  // Esc untuk menutup (kecuali saat proses berjalan) + jebak fokus (Tab) di
+  // dalam dialog agar tak lari ke konten latar.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) onClose();
+      if (e.key === "Escape" && !busy) {
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const items = focusablesIn(dialog);
+      if (items.length === 0) {
+        e.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, [onClose, busy]);
 
   const body = (
@@ -47,7 +81,9 @@ export function Modal({
       onClick={() => !busy && onClose()}
     >
       <div
-        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-3xl bg-card shadow-pop ${
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-3xl bg-card shadow-pop outline-none ${
           size === "lg" ? "max-w-lg" : "max-w-md"
         }`}
         onClick={(e) => e.stopPropagation()}
@@ -110,6 +146,15 @@ export function ModalFooter({
       </button>
     </>
   );
+}
+
+/** Elemen fokusabel di dalam sebuah container (untuk jebakan fokus modal). */
+function focusablesIn(root: HTMLElement): HTMLElement[] {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.offsetParent !== null);
 }
 
 function CloseIcon() {

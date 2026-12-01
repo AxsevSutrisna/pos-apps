@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import type { PayMethod, SalesReport } from "@/domain/types";
 import { formatRupiah } from "@/domain/format";
+import { ErrorState } from "@/components";
 
 const RANGES = [
   { days: 1, label: "Hari ini" },
@@ -19,6 +20,8 @@ export function LaporanPage() {
   const [days, setDays] = useState(7);
   const [report, setReport] = useState<SalesReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
 
   const { from, to } = useMemo(() => {
     const now = new Date();
@@ -33,18 +36,22 @@ export function LaporanPage() {
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    setLoadError(null);
     getRepo()
       .then((r) => r.getSalesReport(from, to))
       .then((rep) => {
-        if (alive) {
-          setReport(rep);
-          setLoading(false);
-        }
+        if (alive) setReport(rep);
+      })
+      .catch((e) => {
+        if (alive) setLoadError(e instanceof Error ? e.message : "Gagal memuat data");
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [from, to]);
+  }, [from, to, tick]);
 
   return (
     <div className="min-h-full">
@@ -74,7 +81,13 @@ export function LaporanPage() {
             ))}
           </div>
         </div>
-        {loading || !report ? (
+        {loadError ? (
+          <ErrorState
+            message={loadError}
+            onRetry={() => setTick((t) => t + 1)}
+            className="rounded-2xl border border-dashed border-line bg-card"
+          />
+        ) : loading || !report ? (
           <p className="py-16 text-center text-ink-faint">Memuat laporan…</p>
         ) : report.salesCount === 0 ? (
           <div className="rounded-2xl border border-dashed border-line bg-card p-12 text-center">

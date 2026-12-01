@@ -3,10 +3,10 @@ import { getRepo, type RoleWithPermissions } from "@/data/repo";
 import type { User } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useClientPagination } from "@/hooks/useClientPagination";
-import { Field, Input, Modal, ModalFooter, Pagination } from "@/components";
+import { Field, Input, Modal, ModalFooter, Pagination, ErrorState } from "@/components";
 
 export function PenggunaPage() {
-  const { data, loading, reload } = useAsyncData(async () => {
+  const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const repo = await getRepo();
     const [users, roles] = await Promise.all([repo.listUsers(), repo.listRoles()]);
     return { users, roles };
@@ -103,7 +103,13 @@ export function PenggunaPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-0">
+                    <ErrorState message={loadError} onRetry={reload} />
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…

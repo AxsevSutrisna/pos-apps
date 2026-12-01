@@ -267,8 +267,8 @@ export function ProductImportDialog({
                     <td className="px-3 py-1.5 font-medium">
                       {r.name || <span className="italic text-red-600">{r.error}</span>}
                     </td>
-                    <td className="px-3 py-1.5 text-ink-muted">{r.categoryName || "—"}</td>
-                    <td className="px-3 py-1.5 tabular-nums text-ink-muted">{r.sku || "—"}</td>
+                    <td className="px-3 py-1.5 text-ink-muted">{r.categoryName || "–"}</td>
+                    <td className="px-3 py-1.5 tabular-nums text-ink-muted">{r.sku || "–"}</td>
                     <td className="px-3 py-1.5 text-right tabular-nums">
                       {formatRupiah(r.sellPrice)}
                     </td>

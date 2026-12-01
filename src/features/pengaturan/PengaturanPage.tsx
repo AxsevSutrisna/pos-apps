@@ -3,10 +3,10 @@ import { getRepo } from "@/data/repo";
 import { printReceipt } from "@/services/printing";
 import type { PrinterConfig, StoreInfo } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
-import { Field, Input } from "@/components";
+import { Field, Input, ErrorState } from "@/components";
 
 export function PengaturanPage() {
-  const { data, loading } = useAsyncData(async () => {
+  const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const repo = await getRepo();
     const [store, printer] = await Promise.all([
       repo.getStore(),
@@ -23,7 +23,9 @@ export function PengaturanPage() {
       </header>
 
       <div className="px-6 py-5">
-        {loading || !data ? (
+        {loadError ? (
+          <ErrorState message={loadError} onRetry={reload} />
+        ) : loading || !data ? (
           <p className="py-10 text-center text-ink-faint">Memuat…</p>
         ) : (
           <SettingsForm initialStore={data.store} initialPrinter={data.printer} />
@@ -95,7 +97,7 @@ function SettingsForm({
           payments: [],
           paid: 0,
           change: 0,
-          footer: "Struk uji — printer OK",
+          footer: "Struk uji. Printer OK",
         },
         printer,
       );

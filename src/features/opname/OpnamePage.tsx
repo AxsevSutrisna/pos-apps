@@ -4,7 +4,7 @@ import { useAsyncData } from "@/hooks/useAsyncData";
 import { useClientPagination } from "@/hooks/useClientPagination";
 import { useAuth } from "@/app/auth";
 import type { ProductWithVariants } from "@/domain/types";
-import { Field, Input, Pagination, ArrowLeftIcon, XIcon } from "@/components";
+import { Field, Input, Pagination, ErrorState, ArrowLeftIcon, XIcon } from "@/components";
 
 function fmtAt(iso: string): string {
   return new Date(iso).toLocaleString("id-ID", {
@@ -48,7 +48,7 @@ function flatten(catalog: ProductWithVariants[]): FlatVariant[] {
 
 export function OpnamePage() {
   const { user } = useAuth();
-  const { data, loading, reload } = useAsyncData(async () => {
+  const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const r = await getRepo();
     const [catalog, opnames] = await Promise.all([r.listCatalog(), r.listOpnames(100)]);
     return { catalog, opnames };
@@ -135,7 +135,13 @@ export function OpnamePage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-0">
+                    <ErrorState message={loadError} onRetry={reload} />
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-ink-faint">
                     Memuat…
@@ -174,7 +180,7 @@ export function OpnamePage() {
                       {o.netDiff > 0 ? "+" : ""}
                       {o.netDiff}
                     </td>
-                    <td className="px-4 py-3 text-ink-muted">{o.note ?? "—"}</td>
+                    <td className="px-4 py-3 text-ink-muted">{o.note ?? "–"}</td>
                   </tr>
                 ))
               )}

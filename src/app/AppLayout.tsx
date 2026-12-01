@@ -75,7 +75,7 @@ function NavLeaf({
       title={collapsed ? item.label : undefined}
       className={({ isActive }) =>
         [
-          "group relative flex items-center gap-3 rounded-lg text-sm transition",
+          "group relative flex min-h-[44px] items-center gap-3 rounded-lg text-sm transition",
           collapsed ? "justify-center px-3 py-2.5" : indent ? "px-3 py-2" : "px-3 py-2.5",
           isActive
             ? "bg-subtle font-semibold text-ink"
@@ -157,6 +157,16 @@ export function AppLayout() {
     }
   }, [location.pathname]);
 
+  // Esc menutup drawer sidebar di layar kecil.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setMobileOpen(false);
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mobileOpen]);
+
   // Saring per-izin: item tunggal & anak grup; grup tanpa anak disembunyikan.
   const visibleNav = NAV.flatMap<NavNode>((n) => {
     if (n.kind === "item") return !n.permission || can(n.permission) ? [n] : [];
@@ -216,9 +226,7 @@ export function AppLayout() {
               </span>
               <div className="min-w-0 leading-tight">
                 <p className="truncate text-sm font-bold">POS Kasir</p>
-                <p className="truncate font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                  v1 · desktop
-                </p>
+                <p className="truncate text-[11px] text-ink-faint">v1 · desktop</p>
               </div>
             </div>
           )}
@@ -246,7 +254,7 @@ export function AppLayout() {
                             onClick={() => toggleGroup(n.id)}
                             aria-expanded={open}
                             className={[
-                              "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition",
+                              "flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition",
                               hasActive && !open
                                 ? "font-semibold text-ink"
                                 : "text-ink-muted hover:bg-subtle hover:text-ink",
@@ -314,7 +322,7 @@ export function AppLayout() {
             type="button"
             onClick={() => setMobileOpen(true)}
             aria-label="Buka menu"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted transition hover:bg-subtle hover:text-ink"
+            className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-muted transition hover:bg-subtle hover:text-ink"
           >
             <MenuIcon className="h-5 w-5" />
           </button>

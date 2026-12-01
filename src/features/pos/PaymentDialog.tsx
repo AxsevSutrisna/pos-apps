@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRupiah } from "@/domain/format";
 import type { PayMethod } from "@/domain/types";
 
@@ -38,21 +38,55 @@ export function PaymentDialog({
 }) {
   const [method, setMethod] = useState<PayMethod>("CASH");
   const [paid, setPaid] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const amount = method === "CASH" ? paid : total;
   const change = Math.max(0, amount - total);
   const enough = method !== "CASH" || paid >= total;
 
-  // Keyboard: Esc batal (atau transaksi baru saat sukses), Enter konfirmasi.
+  // Pindahkan fokus ke dialog saat dibuka (PayView tak punya autoFocus);
+  // kembalikan ke elemen pemicu saat ditutup.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    if (dialog && !dialog.contains(previouslyFocused)) dialog.focus();
+    return () => previouslyFocused?.focus?.();
+  }, []);
+
+  // Keyboard: Esc batal (atau transaksi baru saat sukses), Enter konfirmasi,
+  // Tab dijebak di dalam dialog agar fokus tak lari ke konten latar.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
         if (result) onNewTransaction();
         else if (!busy) onClose();
-      } else if (e.key === "Enter" && !result && !busy && enough) {
+        return;
+      }
+      if (e.key === "Enter" && !result && !busy && enough) {
         e.preventDefault();
         onPay(method, amount);
+        return;
+      }
+      if (e.key === "Tab") {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const items = focusablesIn(dialog);
+        if (items.length === 0) {
+          e.preventDefault();
+          dialog.focus();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey && (active === first || !dialog.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     }
     window.addEventListener("keydown", onKey);
@@ -65,7 +99,9 @@ export function PaymentDialog({
       onClick={() => (result ? onNewTransaction() : !busy && onClose())}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl bg-card shadow-pop"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl bg-card shadow-pop outline-none"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -129,7 +165,7 @@ function PayView({
           onClick={onClose}
           disabled={busy}
           aria-label="Tutup"
-          className="rounded-lg p-1.5 text-ink-faint transition hover:bg-subtle hover:text-ink disabled:opacity-40"
+          className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-faint transition hover:bg-subtle hover:text-ink disabled:opacity-40"
         >
           <CloseIcon />
         </button>
@@ -168,9 +204,12 @@ function PayView({
               <>
                 <QrPlaceholder />
                 <p className="mt-3">
-                  Tunjukkan kode QRIS ke pelanggan, lalu tekan{" "}
+                  Pelanggan memindai QRIS toko Anda, lalu tekan{" "}
                   <span className="font-semibold text-ink">Konfirmasi</span> setelah
-                  pembayaran diterima.
+                  pembayaran masuk.
+                </p>
+                <p className="mt-1 text-xs text-ink-faint">
+                  Gambar hanya ilustrasi, bukan kode bayar.
                 </p>
               </>
             ) : (
@@ -291,7 +330,7 @@ function CashPanel({
       <button
         type="button"
         onClick={() => set(0)}
-        className="w-full rounded-lg py-1.5 text-xs font-medium text-ink-faint transition hover:text-ink"
+        className="flex min-h-[44px] w-full items-center justify-center rounded-lg py-1.5 text-xs font-medium text-ink-faint transition hover:text-ink"
       >
         Reset nominal
       </button>
@@ -374,6 +413,15 @@ function SuccessView({
       </footer>
     </>
   );
+}
+
+/** Elemen fokusabel di dalam container (untuk jebakan fokus dialog). */
+function focusablesIn(root: HTMLElement): HTMLElement[] {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.offsetParent !== null);
 }
 
 // ---- Ikon ----

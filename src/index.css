@@ -71,6 +71,26 @@ input::-ms-clear {
   display: block;
 }
 
+/* Afordansi kursor (R-39): kontrol interaktif tampil sebagai pointer, yang
+   nonaktif sebagai not-allowed. Diset sekali di sini agar tiap tombol tak
+   perlu kelas `cursor-pointer` sendiri. */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+a[href],
+summary,
+label[for],
+select:not(:disabled),
+input[type="checkbox"]:not(:disabled),
+input[type="radio"]:not(:disabled) {
+  cursor: pointer;
+}
+button:disabled,
+select:disabled,
+input:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 /* Fokus keyboard terlihat jelas (aksesibilitas) — hanya saat navigasi
    keyboard (:focus-visible), tidak mengganggu klik mouse. Warna = brand
    emerald #059669. Kontrol dengan ring sendiri (input) tetap tampil wajar. */
