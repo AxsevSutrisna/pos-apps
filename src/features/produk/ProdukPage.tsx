@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRupiah } from "@/domain/format";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useClientPagination } from "@/hooks/useClientPagination";
@@ -55,6 +55,7 @@ export function ProdukPage() {
   const [showGroups, setShowGroups] = useState(false);
   const [showCategories, setShowCategories] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [quickAdd, setQuickAdd] = useState(false);
   const [variantFor, setVariantFor] = useState<{
     product: ProductWithVariants;
     variant?: VariantRow;
@@ -271,6 +272,15 @@ export function ProdukPage() {
               </button>
               <button
                 onClick={() => {
+                  setQuickAdd(true);
+                  setError(null);
+                }}
+                className="shrink-0 rounded-lg border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm font-semibold text-brand-700 transition hover:bg-brand-100 dark:border-brand-900 dark:bg-brand-950 dark:text-brand-200"
+              >
+                Tambah Cepat
+              </button>
+              <button
+                onClick={() => {
                   setAdding(true);
                   setError(null);
                 }}
@@ -478,6 +488,8 @@ export function ProdukPage() {
       {showImport && (
         <ProductImportDialog onClose={() => setShowImport(false)} onDone={reload} />
       )}
+
+      {quickAdd && <QuickAddDialog onClose={() => setQuickAdd(false)} onChanged={reload} />}
 
       {detailFor && (
         <ProductDetailDialog product={detailFor} onClose={() => setDetailFor(null)} />
@@ -1522,6 +1534,9 @@ function GroupsDialog({
 
 // ---- Dialog: harga grosir per (grup × satuan) ----
 
+/** Satu tingkat harga grosir per kuantitas (input mentah sebagai string). */
+type GrosirTier = { groupId: string; unitName: string; minQty: string; price: string };
+
 function PriceDialog({
   product,
   variant,
@@ -1542,15 +1557,34 @@ function PriceDialog({
       ? product.units
       : [{ id: "base", name: product.unit, factor: 1, isBase: true }];
   const [pending, setPending] = useState(false);
-  // Nilai input per sel "groupId|unitName" (string kosong = pakai harga dasar).
+  // Nilai input per sel "groupId|unitName" (harga dasar/eceran, minQty 1).
   const [cells, setCells] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
-    for (const o of variant.prices) init[`${o.groupId}|${o.unitName}`] = String(o.price);
+    for (const o of variant.prices)
+      if ((o.minQty ?? 1) === 1) init[`${o.groupId}|${o.unitName}`] = String(o.price);
     return init;
   });
+  // Tingkat grosir per kuantitas (minQty > 1).
+  const [tiers, setTiers] = useState<GrosirTier[]>(() =>
+    variant.prices
+      .filter((o) => (o.minQty ?? 1) > 1)
+      .map((o) => ({
+        groupId: o.groupId,
+        unitName: o.unitName,
+        minQty: String(o.minQty),
+        price: String(o.price),
+      })),
+  );
 
   const key = (g: string, u: string) => `${g}|${u}`;
   const fallback = (factor: number) => variant.sellPrice * factor;
+  const addTier = () =>
+    setTiers((prev) => [
+      ...prev,
+      { groupId: groups[0]?.id ?? "", unitName: units[0]?.name ?? "", minQty: "", price: "" },
+    ]);
+  const setTier = (i: number, patch: Partial<GrosirTier>) =>
+    setTiers((prev) => prev.map((t, idx) => (idx === i ? { ...t, ...patch } : t)));
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -1558,14 +1592,20 @@ function PriceDialog({
     setPending(true);
     try {
       const repo = await getRepo();
-      const prices: { groupId: string; unitName: string; price: number }[] = [];
+      const prices: { groupId: string; unitName: string; minQty: number; price: number }[] = [];
       for (const g of groups) {
         for (const u of units) {
           const raw = cells[key(g.id, u.name)];
           if (raw === undefined || raw.trim() === "") continue;
           const price = Math.round(Number(raw) || 0);
-          if (price > 0) prices.push({ groupId: g.id, unitName: u.name, price });
+          if (price > 0) prices.push({ groupId: g.id, unitName: u.name, minQty: 1, price });
         }
+      }
+      for (const t of tiers) {
+        const minQty = Math.round(Number(t.minQty) || 0);
+        const price = Math.round(Number(t.price) || 0);
+        if (minQty < 2 || price <= 0 || !t.groupId || !t.unitName) continue;
+        prices.push({ groupId: t.groupId, unitName: t.unitName, minQty, price });
       }
       await repo.setVariantPrices(variant.id, prices);
       onSaved();
@@ -1631,6 +1671,77 @@ function PriceDialog({
               ))}
             </tbody>
           </table>
+        </div>
+
+        {/* Harga grosir per kuantitas (qty-break) */}
+        <div className="rounded-xl border border-line p-3">
+          <p className="text-sm font-semibold">Harga grosir per kuantitas</p>
+          <p className="mb-2 text-xs text-ink-faint">
+            Harga khusus bila beli minimal sekian (mis. ≥ 12 pcs lebih murah). Berlaku otomatis di
+            Kasir saat qty tercapai.
+          </p>
+          <div className="space-y-2">
+            {tiers.map((t, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <select
+                  value={t.groupId}
+                  onChange={(e) => setTier(i, { groupId: e.target.value })}
+                  aria-label="Grup harga"
+                  className="h-9 rounded-lg border border-line bg-subtle px-2 text-sm outline-none focus:border-brand-500 focus:bg-card"
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={t.unitName}
+                  onChange={(e) => setTier(i, { unitName: e.target.value })}
+                  aria-label="Satuan"
+                  className="h-9 rounded-lg border border-line bg-subtle px-2 text-sm outline-none focus:border-brand-500 focus:bg-card"
+                >
+                  {units.map((u) => (
+                    <option key={u.id} value={u.name}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-xs text-ink-muted">min</span>
+                <input
+                  value={t.minQty}
+                  onChange={(e) => setTier(i, { minQty: e.target.value.replace(/[^\d]/g, "") })}
+                  inputMode="numeric"
+                  placeholder="12"
+                  aria-label="Min qty"
+                  className="h-9 w-16 rounded-lg border border-line bg-subtle px-2 text-right text-sm tabular-nums outline-none focus:border-brand-500 focus:bg-card"
+                />
+                <input
+                  value={t.price}
+                  onChange={(e) => setTier(i, { price: e.target.value.replace(/[^\d]/g, "") })}
+                  inputMode="numeric"
+                  placeholder="harga"
+                  aria-label="Harga"
+                  className="h-9 w-28 rounded-lg border border-line bg-subtle px-2 text-right text-sm tabular-nums outline-none focus:border-brand-500 focus:bg-card"
+                />
+                <button
+                  type="button"
+                  onClick={() => setTiers((prev) => prev.filter((_, idx) => idx !== i))}
+                  aria-label="Hapus tingkat"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={addTier}
+            className="mt-2 text-sm font-medium text-brand-600 transition hover:underline dark:text-brand-400"
+          >
+            + Tambah tingkat grosir
+          </button>
         </div>
       </div>
     </Modal>
@@ -1893,6 +2004,150 @@ function CategoriesDialog({
             Tambah
           </button>
         </form>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Tambah Cepat: alur scan untuk input massal. Scan barcode (Enter → fokus nama),
+ * isi nama, Enter untuk simpan & lanjut (field bersih + fokus balik ke barcode).
+ */
+function QuickAddDialog({
+  onClose,
+  onChanged,
+}: {
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [barcode, setBarcode] = useState("");
+  const [name, setName] = useState("");
+  const [sellPrice, setSellPrice] = useState("");
+  const [stock, setStock] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [count, setCount] = useState(0);
+  const [lastAdded, setLastAdded] = useState<string | null>(null);
+  const barcodeRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const nm = name.trim();
+    if (!nm) {
+      setError("Nama produk wajib diisi");
+      nameRef.current?.focus();
+      return;
+    }
+    setPending(true);
+    try {
+      const repo = await getRepo();
+      await repo.createProduct({
+        name: nm,
+        unit: "pcs",
+        barcode: barcode.trim() || undefined,
+        costPrice: 0,
+        sellPrice: Number(sellPrice) || 0,
+        openingStock: Number(stock) || 0,
+        minStock: 5,
+      });
+      setCount((c) => c + 1);
+      setLastAdded(nm);
+      setBarcode("");
+      setName("");
+      setSellPrice("");
+      setStock("");
+      onChanged();
+      barcodeRef.current?.focus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menambah produk");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const inputCls =
+    "w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20";
+
+  return (
+    <Modal
+      title="Tambah Cepat"
+      subtitle="Scan barcode, isi nama, Enter untuk simpan & lanjut"
+      onClose={onClose}
+      onSubmit={submit}
+      busy={pending}
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 rounded-xl border border-line py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+          >
+            Selesai
+          </button>
+          <button
+            type="submit"
+            disabled={pending}
+            className="flex-1 rounded-xl bg-brand-600 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
+          >
+            {pending ? "Menyimpan…" : "Simpan & lanjut"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        {error && (
+          <p
+            role="alert"
+            className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300"
+          >
+            {error}
+          </p>
+        )}
+        <Field label="Barcode">
+          <input
+            ref={barcodeRef}
+            value={barcode}
+            onChange={(e) => setBarcode(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                nameRef.current?.focus();
+              }
+            }}
+            autoFocus
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="Scan atau ketik barcode…"
+            className={inputCls}
+          />
+        </Field>
+        <Field label="Nama produk *">
+          <input
+            ref={nameRef}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Nama barang"
+            className={inputCls}
+          />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Harga jual">
+            <Input value={sellPrice} onChange={setSellPrice} inputMode="numeric" placeholder="0" />
+          </Field>
+          <Field label="Stok awal">
+            <Input value={stock} onChange={setStock} inputMode="numeric" placeholder="0" />
+          </Field>
+        </div>
+        {count > 0 && (
+          <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+            {count} produk ditambahkan{lastAdded ? ` · terakhir: ${lastAdded}` : ""}
+          </p>
+        )}
+        <p className="text-xs text-ink-faint">
+          Harga/stok bisa dikosongkan dulu (jadi 0), lalu diubah belakangan lewat Ubah produk.
+        </p>
       </div>
     </Modal>
   );

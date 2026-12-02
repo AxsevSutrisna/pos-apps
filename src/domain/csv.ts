@@ -79,11 +79,37 @@ export function toCSV(rows: (string | number | null | undefined)[][]): string {
   return rows.map((r) => r.map(esc).join(",")).join("\r\n");
 }
 
-/** Picu unduhan file teks di webview (Blob + anchor). BOM default agar Excel UTF-8. */
-export function downloadText(filename: string, text: string, withBom = true): void {
-  const blob = new Blob([withBom ? "﻿" + text : text], {
-    type: "text/csv;charset=utf-8",
-  });
+function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * Simpan file teks. Di aplikasi desktop (Tauri) memakai dialog "Simpan sebagai"
+ * lalu menulis via command Rust (Blob+anchor tidak berfungsi di WebView2). Di
+ * browser (dev) memakai Blob + anchor. BOM default agar Excel membaca UTF-8.
+ */
+export async function downloadText(
+  filename: string,
+  text: string,
+  withBom = true,
+): Promise<void> {
+  const content = withBom ? "﻿" + text : text;
+
+  if (isTauriEnv()) {
+    const [{ save }, { invoke }] = await Promise.all([
+      import("@tauri-apps/plugin-dialog"),
+      import("@tauri-apps/api/core"),
+    ]);
+    const path = await save({
+      defaultPath: filename,
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    if (path) await invoke("write_text_file", { path, contents: content });
+    return;
+  }
+
+  // Fallback browser (dev).
+  const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

@@ -18,10 +18,21 @@ import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
   AdjustmentRow,
   Barcode,
+  CashMovementRow,
+  CashSession,
+  CashSessionSummary,
   Category,
+  Customer,
   CustomerGroup,
+  CustomerRow,
+  ExpenseRow,
+  HeldSaleRow,
   PayMethod,
   Payment,
+  ReceivablePaymentRow,
+  ReceivableRow,
+  ReceivableStatus,
+  StockBatchRow,
   Permission,
   PrinterConfig,
   PrintPrefs,
@@ -35,7 +46,10 @@ import type {
   PurchaseRow,
   ReceiptConfig,
   Sale,
+  SaleDetail,
+  SaleDetailItem,
   SaleItem,
+  SaleListRow,
   SalesReport,
   StockLedgerRow,
   StockMovement,
@@ -49,11 +63,22 @@ import type {
 } from "@/domain/types";
 import { mergePrintPrefs, mergeReceiptConfig } from "@/domain/types";
 import type {
+  AddCashMovementInput,
+  CloseCashSessionInput,
   CreateProductFullInput,
   CreatePurchaseInput,
   CreateSaleInput,
+  CreateSaleReturnInput,
   CreateTransferInput,
+  HeldSaleData,
+  HoldSaleInput,
+  NewBatchInput,
+  NewCustomerInput,
+  NewExpenseInput,
   NewProductInput,
+  OpenCashSessionInput,
+  PayReceivableInput,
+  UpdateCustomerInput,
   NewUserInput,
   NewVariantInput,
   Repo,
@@ -170,7 +195,18 @@ interface MockVariantPrice {
   variantId: string;
   groupId: string;
   unitName: string;
+  minQty: number;
   price: number;
+}
+
+interface MockBatch {
+  id: string;
+  variantId: string;
+  batchNo: string | null;
+  expiryDate: string | null;
+  qty: number;
+  note: string | null;
+  createdAt: string;
 }
 
 interface MockOpname {
@@ -217,6 +253,74 @@ interface MockTransferItem {
 
 const DEFAULT_GROUP_ID = "grp-umum";
 
+/** Keranjang tertahan in-memory (mock): baris daftar + payload JSON keranjang. */
+interface HeldRecord extends HeldSaleRow {
+  cashierId: string | null;
+  data: string; // JSON: { lines, groupId, note }
+}
+
+/** Penjualan mock dengan tautan nota retur + pelanggan (kolom di SQLite). */
+type MockSale = Sale & { refSaleId: string | null; customerId: string | null };
+
+interface MockCustomer {
+  id: string;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  note: string | null;
+  isActive: boolean;
+}
+interface MockReceivable {
+  id: string;
+  customerId: string;
+  saleId: string | null;
+  amount: number;
+  paidAmount: number;
+  status: ReceivableStatus;
+  createdAt: string;
+  note: string | null;
+}
+interface MockReceivablePayment {
+  id: string;
+  receivableId: string;
+  at: string;
+  amount: number;
+  method: PayMethod;
+  userId: string | null;
+  note: string | null;
+}
+interface MockExpense {
+  id: string;
+  at: string;
+  category: string | null;
+  amount: number;
+  note: string | null;
+  userId: string | null;
+}
+
+/** Sesi kas mock (nama pembuka/penutup diselesaikan saat baca). */
+interface MockCashSession {
+  id: string;
+  openedAt: string;
+  openedBy: string | null;
+  openingFloat: number;
+  closedAt: string | null;
+  closedBy: string | null;
+  countedCash: number | null;
+  expectedCash: number | null;
+  status: "OPEN" | "CLOSED";
+  note: string | null;
+}
+interface MockCashMovement {
+  id: string;
+  sessionId: string;
+  at: string;
+  type: "CASH_IN" | "CASH_OUT";
+  amount: number;
+  note: string | null;
+  userId: string | null;
+}
+
 interface Store {
   categories: Category[];
   products: Product[];
@@ -225,9 +329,16 @@ interface Store {
   warehouses: Warehouse[];
   barcodes: Barcode[];
   movements: StockMovement[];
-  sales: Sale[];
+  sales: MockSale[];
   saleItems: SaleItem[];
   payments: Payment[];
+  heldSales: HeldRecord[];
+  cashSessions: MockCashSession[];
+  cashMovements: MockCashMovement[];
+  customers: MockCustomer[];
+  receivables: MockReceivable[];
+  receivablePayments: MockReceivablePayment[];
+  expenses: MockExpense[];
   suppliers: Supplier[];
   purchases: MockPurchase[];
   purchaseItems: MockPurchaseItem[];
@@ -237,6 +348,7 @@ interface Store {
   purchaseReturnItems: MockPurchaseReturnItem[];
   customerGroups: CustomerGroup[];
   variantPrices: MockVariantPrice[];
+  stockBatches: MockBatch[];
   opnames: MockOpname[];
   opnameItems: MockOpnameItem[];
   transfers: MockTransfer[];
@@ -352,6 +464,8 @@ function seedSampleSales(s: Store) {
         paid,
         change: changeFor(totals.total, paid),
         note: null,
+        refSaleId: null,
+        customerId: null,
       });
       for (const l of lines) {
         const cost = s.products.find((pp) => pp.id === l.productId)?.costPrice ?? 0;
@@ -387,6 +501,70 @@ function seedSampleSales(s: Store) {
   }
 }
 
+// Rekap satu sesi kas dari data in-memory (mirror buildCashSummary SQLite).
+function mockCashSummary(db: Store, session: MockCashSession): CashSessionSummary {
+  const nameOf = (id: string | null) => db.users.find((u) => u.id === id)?.name ?? null;
+  const open = new Date(session.openedAt).getTime();
+  const close = session.closedAt ? new Date(session.closedAt).getTime() : Date.now();
+
+  const methodMap = new Map<PayMethod, { amount: number; count: number }>();
+  for (const p of db.payments) {
+    const sale = db.sales.find((s) => s.id === p.saleId);
+    if (!sale || (sale.status !== "COMPLETED" && sale.status !== "RETURNED")) continue;
+    const t = new Date(p.at).getTime();
+    if (t < open || t > close) continue;
+    const m = methodMap.get(p.method) ?? { amount: 0, count: 0 };
+    m.amount += p.amount;
+    m.count += 1;
+    methodMap.set(p.method, m);
+  }
+  const byMethod = [...methodMap.entries()].map(([method, v]) => ({
+    method,
+    amount: v.amount,
+    count: v.count,
+  }));
+  const cashSales = methodMap.get("CASH")?.amount ?? 0;
+
+  const sessMoves = db.cashMovements.filter((m) => m.sessionId === session.id);
+  const cashIn = sessMoves.filter((m) => m.type === "CASH_IN").reduce((s, m) => s + m.amount, 0);
+  const cashOut = sessMoves.filter((m) => m.type === "CASH_OUT").reduce((s, m) => s + m.amount, 0);
+  const movements: CashMovementRow[] = sessMoves
+    .slice()
+    .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+    .map((m) => ({
+      id: m.id,
+      at: m.at,
+      type: m.type,
+      amount: m.amount,
+      note: m.note,
+      userName: nameOf(m.userId),
+    }));
+
+  const salesCount = db.sales.filter((s) => {
+    if (s.status !== "COMPLETED") return false;
+    const t = new Date(s.at).getTime();
+    return t >= open && t <= close;
+  }).length;
+
+  const liveExpected = session.openingFloat + cashSales + cashIn - cashOut;
+  const expectedCash = session.expectedCash ?? liveExpected;
+  const variance = session.countedCash == null ? null : session.countedCash - expectedCash;
+
+  const sessionOut: CashSession = {
+    id: session.id,
+    openedAt: session.openedAt,
+    openedByName: nameOf(session.openedBy),
+    openingFloat: session.openingFloat,
+    closedAt: session.closedAt,
+    closedByName: nameOf(session.closedBy),
+    countedCash: session.countedCash,
+    expectedCash: session.expectedCash,
+    status: session.status,
+    note: session.note,
+  };
+  return { session: sessionOut, cashSales, cashIn, cashOut, expectedCash, variance, salesCount, byMethod, movements };
+}
+
 function seed(): Store {
   const settings = loadSettings();
   const s: Store = {
@@ -402,6 +580,13 @@ function seed(): Store {
     sales: [],
     saleItems: [],
     payments: [],
+    heldSales: [],
+    cashSessions: [],
+    cashMovements: [],
+    customers: [],
+    receivables: [],
+    receivablePayments: [],
+    expenses: [],
     suppliers: [],
     purchases: [],
     purchaseItems: [],
@@ -413,6 +598,7 @@ function seed(): Store {
       { id: DEFAULT_GROUP_ID, name: "Umum", isDefault: true, isActive: true },
     ],
     variantPrices: [],
+    stockBatches: [],
     opnames: [],
     opnameItems: [],
     transfers: [],
@@ -559,7 +745,7 @@ export function createMockRepo(): Repo {
       stock: variantStockOf(v.id),
       prices: db.variantPrices
         .filter((p) => p.variantId === v.id)
-        .map((p) => ({ groupId: p.groupId, unitName: p.unitName, price: p.price })),
+        .map((p) => ({ groupId: p.groupId, unitName: p.unitName, minQty: p.minQty, price: p.price })),
     };
   };
 
@@ -1348,6 +1534,7 @@ export function createMockRepo(): Repo {
           variantId,
           groupId: p.groupId,
           unitName: p.unitName,
+          minQty: Math.max(1, Math.round(p.minQty || 1)),
           price,
         });
       }
@@ -1378,7 +1565,12 @@ export function createMockRepo(): Repo {
 
       const totals = calcTotals(input.items, input.orderDiscount ?? 0);
       const paid = input.payments.reduce((sum, p) => sum + p.amount, 0);
-      if (paid < totals.total) throw new Error("Pembayaran kurang dari total");
+      const customerId = input.customerId ?? null;
+      const creditAmount = Math.max(0, totals.total - paid);
+      if (creditAmount > 0 && !customerId)
+        throw new Error(
+          "Pembayaran kurang dari total. Pilih pelanggan untuk mencatat sisanya sebagai piutang.",
+        );
       const change = changeFor(totals.total, paid);
 
       const now = new Date();
@@ -1391,7 +1583,7 @@ export function createMockRepo(): Repo {
         db.sales.filter((s) => new Date(s.at).getTime() >= startOfDay).length + 1;
       const number = invoiceNumber(now, seqToday);
 
-      const sale: Sale = {
+      const sale: MockSale = {
         id: uid(),
         number,
         at: now.toISOString(),
@@ -1404,8 +1596,22 @@ export function createMockRepo(): Repo {
         paid,
         change,
         note: input.note ?? null,
+        refSaleId: null,
+        customerId,
       };
       db.sales.push(sale);
+      if (creditAmount > 0 && customerId) {
+        db.receivables.push({
+          id: uid(),
+          customerId,
+          saleId: sale.id,
+          amount: creditAmount,
+          paidAmount: 0,
+          status: "OPEN",
+          createdAt: sale.at,
+          note: null,
+        });
+      }
 
       const items = input.items.map((l: CartLine) => {
         const variant = db.variants.find((v) => v.id === l.variantId);
@@ -1451,6 +1657,568 @@ export function createMockRepo(): Repo {
       });
 
       return { ...sale, items, paymentList };
+    },
+
+    // ---- Tahan transaksi (open bill) ----
+    async holdSale(input: HoldSaleInput): Promise<string> {
+      if (!input.items.length) throw new Error("Keranjang kosong");
+      const totals = calcTotals(input.items);
+      const id = uid();
+      db.heldSales.push({
+        id,
+        label: input.label?.trim() || null,
+        at: new Date().toISOString(),
+        cashierId: input.cashierId ?? null,
+        itemCount: input.items.reduce((s, l) => s + l.qty, 0),
+        total: totals.total,
+        data: JSON.stringify({
+          lines: input.items,
+          groupId: input.groupId,
+          note: input.note ?? null,
+        }),
+      });
+      return id;
+    },
+
+    async listHeldSales(): Promise<HeldSaleRow[]> {
+      return db.heldSales
+        .slice()
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .map((h) => ({
+          id: h.id,
+          label: h.label,
+          at: h.at,
+          itemCount: h.itemCount,
+          total: h.total,
+        }));
+    },
+
+    async getHeldSale(id: string): Promise<HeldSaleData | null> {
+      const h = db.heldSales.find((x) => x.id === id);
+      if (!h) return null;
+      const p = JSON.parse(h.data) as Partial<HeldSaleData>;
+      return {
+        groupId: p.groupId ?? "",
+        note: p.note ?? null,
+        lines: (p.lines ?? []) as CartLine[],
+      };
+    },
+
+    async deleteHeldSale(id: string): Promise<void> {
+      db.heldSales = db.heldSales.filter((x) => x.id !== id);
+    },
+
+    // ---- Riwayat & koreksi penjualan ----
+    async listSales(opts): Promise<SaleListRow[]> {
+      const from = opts?.fromISO ? new Date(opts.fromISO).getTime() : -Infinity;
+      const to = opts?.toISO ? new Date(opts.toISO).getTime() : Infinity;
+      const limit = opts?.limit ?? 100;
+      const nameOf = (uidv: string | null) => db.users.find((u) => u.id === uidv)?.name ?? null;
+      return db.sales
+        .filter((s) => {
+          if (opts?.customerId && s.customerId !== opts.customerId) return false;
+          const t = new Date(s.at).getTime();
+          return t >= from && t <= to;
+        })
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, limit)
+        .map((s) => ({
+          id: s.id,
+          number: s.number,
+          at: s.at,
+          cashierName: nameOf(s.cashierId),
+          status: s.status,
+          total: s.total,
+          refSaleId: s.refSaleId,
+        }));
+    },
+
+    async getSaleDetail(id: string): Promise<SaleDetail | null> {
+      const s = db.sales.find((x) => x.id === id);
+      if (!s) return null;
+      const nameOf = (uidv: string | null) => db.users.find((u) => u.id === uidv)?.name ?? null;
+      const refNumber = s.refSaleId
+        ? db.sales.find((x) => x.id === s.refSaleId)?.number ?? null
+        : null;
+      const returnedBy = new Map<string, number>();
+      for (const r of db.sales.filter((x) => x.refSaleId === id && x.status === "RETURNED")) {
+        for (const it of db.saleItems.filter((si) => si.saleId === r.id)) {
+          const k = `${it.variantId}|${it.unitName}`;
+          returnedBy.set(k, (returnedBy.get(k) ?? 0) - it.qty);
+        }
+      }
+      const items: SaleDetailItem[] = db.saleItems
+        .filter((si) => si.saleId === id)
+        .map((si) => ({
+          id: si.id,
+          productId: si.productId,
+          variantId: si.variantId,
+          name: si.name,
+          qty: si.qty,
+          price: si.price,
+          cost: si.cost,
+          unitName: si.unitName,
+          unitFactor: si.unitFactor,
+          discount: si.discount,
+          lineTotal: si.lineTotal,
+          returnedQty: returnedBy.get(`${si.variantId}|${si.unitName}`) ?? 0,
+        }));
+      const payments = db.payments
+        .filter((p) => p.saleId === id)
+        .map((p) => ({ method: p.method, amount: p.amount }));
+      return {
+        id: s.id,
+        number: s.number,
+        at: s.at,
+        cashierId: s.cashierId,
+        cashierName: nameOf(s.cashierId),
+        customerName: db.customers.find((c) => c.id === s.customerId)?.name ?? null,
+        status: s.status,
+        subtotal: s.subtotal,
+        discount: s.discount,
+        tax: s.tax,
+        total: s.total,
+        paid: s.paid,
+        change: s.change,
+        note: s.note,
+        refSaleId: s.refSaleId,
+        refNumber,
+        items,
+        payments,
+      };
+    },
+
+    async voidSale(id: string, reason?: string): Promise<void> {
+      const s = db.sales.find((x) => x.id === id);
+      if (!s) throw new Error("Transaksi tidak ditemukan");
+      if (s.status !== "COMPLETED")
+        throw new Error("Hanya transaksi selesai yang dapat divoid");
+      if (db.sales.some((x) => x.refSaleId === id && x.status === "RETURNED"))
+        throw new Error("Transaksi sudah memiliki retur; tidak dapat divoid");
+      const iso = new Date().toISOString();
+      for (const it of db.saleItems.filter((x) => x.saleId === id)) {
+        db.movements.push({
+          id: uid(),
+          productId: it.productId,
+          variantId: it.variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
+          type: "RETURN",
+          qty: it.qty * (it.unitFactor || 1),
+          ref: s.number,
+          at: iso,
+          userId: null,
+        });
+      }
+      s.status = "VOID";
+      s.note = reason ? `VOID: ${reason}` : "VOID";
+    },
+
+    async createSaleReturn(input: CreateSaleReturnInput) {
+      if (!input.items.length) throw new Error("Pilih minimal satu item untuk diretur");
+      const orig = db.sales.find((x) => x.id === input.originalSaleId);
+      if (!orig) throw new Error("Nota asal tidak ditemukan");
+      if (orig.status !== "COMPLETED")
+        throw new Error("Hanya transaksi selesai yang dapat diretur");
+      const origItems = db.saleItems.filter((si) => si.saleId === input.originalSaleId);
+      const origMap = new Map(origItems.map((o) => [o.id, o]));
+      const returnedBy = new Map<string, number>();
+      for (const r of db.sales.filter(
+        (x) => x.refSaleId === input.originalSaleId && x.status === "RETURNED",
+      )) {
+        for (const it of db.saleItems.filter((si) => si.saleId === r.id)) {
+          const k = `${it.variantId}|${it.unitName}`;
+          returnedBy.set(k, (returnedBy.get(k) ?? 0) - it.qty);
+        }
+      }
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const returnSaleId = uid();
+      let subtotal = 0;
+      let discountSum = 0;
+      let refund = 0;
+      const newItems: SaleItem[] = [];
+      const newMovements: StockMovement[] = [];
+
+      for (const line of input.items) {
+        const oi = origMap.get(line.saleItemId);
+        if (!oi) throw new Error("Item retur tidak ada pada nota asal");
+        if (!Number.isFinite(line.qty) || line.qty <= 0)
+          throw new Error(`Qty retur tidak valid untuk "${oi.name}"`);
+        const already = returnedBy.get(`${oi.variantId}|${oi.unitName}`) ?? 0;
+        const avail = oi.qty - already;
+        if (line.qty > avail)
+          throw new Error(`Qty retur "${oi.name}" melebihi yang tersedia (sisa ${avail})`);
+        const unitNet = Math.round(oi.lineTotal / oi.qty);
+        const retNet = unitNet * line.qty;
+        const gross = oi.price * line.qty;
+        const discPortion = Math.max(0, gross - retNet);
+        newItems.push({
+          id: uid(),
+          saleId: returnSaleId,
+          productId: oi.productId,
+          variantId: oi.variantId,
+          name: oi.name,
+          qty: -line.qty,
+          price: oi.price,
+          cost: oi.cost,
+          unitName: oi.unitName,
+          unitFactor: oi.unitFactor,
+          discount: -discPortion,
+          lineTotal: -retNet,
+        });
+        newMovements.push({
+          id: uid(),
+          productId: oi.productId,
+          variantId: oi.variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
+          type: "RETURN",
+          qty: line.qty * (oi.unitFactor || 1),
+          ref: orig.number,
+          at: iso,
+          userId: input.cashierId ?? null,
+        });
+        subtotal += gross;
+        discountSum += discPortion;
+        refund += retNet;
+      }
+
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
+      const seqToday =
+        db.sales.filter((x) => new Date(x.at).getTime() >= startOfDay).length + 1;
+      const number = invoiceNumber(now, seqToday);
+
+      db.sales.push({
+        id: returnSaleId,
+        number,
+        at: iso,
+        cashierId: input.cashierId ?? null,
+        status: "RETURNED",
+        subtotal: -subtotal,
+        discount: -discountSum,
+        tax: 0,
+        total: -refund,
+        paid: -refund,
+        change: 0,
+        note: input.reason ? `Retur: ${input.reason}` : `Retur dari ${orig.number}`,
+        refSaleId: input.originalSaleId,
+        customerId: null,
+      });
+      db.saleItems.push(...newItems);
+      db.movements.push(...newMovements);
+      db.payments.push({
+        id: uid(),
+        saleId: returnSaleId,
+        method: input.method,
+        amount: -refund,
+        at: iso,
+      });
+      return { id: returnSaleId, number, total: -refund };
+    },
+
+    // ---- Shift / sesi kas ----
+    async openCashSession(input: OpenCashSessionInput): Promise<string> {
+      if (db.cashSessions.some((s) => s.status === "OPEN"))
+        throw new Error("Masih ada shift terbuka. Tutup dulu sebelum membuka yang baru.");
+      const id = uid();
+      db.cashSessions.push({
+        id,
+        openedAt: new Date().toISOString(),
+        openedBy: input.userId ?? null,
+        openingFloat: Math.max(0, Math.round(input.openingFloat || 0)),
+        closedAt: null,
+        closedBy: null,
+        countedCash: null,
+        expectedCash: null,
+        status: "OPEN",
+        note: input.note ?? null,
+      });
+      return id;
+    },
+
+    async getActiveCashSession(): Promise<CashSessionSummary | null> {
+      const s = db.cashSessions.find((x) => x.status === "OPEN");
+      return s ? mockCashSummary(db, s) : null;
+    },
+
+    async addCashMovement(input: AddCashMovementInput): Promise<void> {
+      const s = db.cashSessions.find((x) => x.status === "OPEN");
+      if (!s) throw new Error("Belum ada shift terbuka");
+      const amt = Math.round(input.amount || 0);
+      if (amt <= 0) throw new Error("Nominal harus lebih dari nol");
+      db.cashMovements.push({
+        id: uid(),
+        sessionId: s.id,
+        at: new Date().toISOString(),
+        type: input.type,
+        amount: amt,
+        note: input.note ?? null,
+        userId: input.userId ?? null,
+      });
+    },
+
+    async closeCashSession(input: CloseCashSessionInput): Promise<void> {
+      const s = db.cashSessions.find((x) => x.status === "OPEN");
+      if (!s) throw new Error("Belum ada shift terbuka");
+      const summary = mockCashSummary(db, s);
+      s.status = "CLOSED";
+      s.closedAt = new Date().toISOString();
+      s.closedBy = input.userId ?? null;
+      s.countedCash = Math.max(0, Math.round(input.countedCash || 0));
+      s.expectedCash = summary.expectedCash;
+      if (input.note) s.note = input.note;
+    },
+
+    async listCashSessions(limit = 50): Promise<CashSession[]> {
+      return db.cashSessions
+        .slice()
+        .sort((a, b) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime())
+        .slice(0, limit)
+        .map((s) => mockCashSummary(db, s).session);
+    },
+
+    async getCashSessionSummary(id: string): Promise<CashSessionSummary | null> {
+      const s = db.cashSessions.find((x) => x.id === id);
+      return s ? mockCashSummary(db, s) : null;
+    },
+
+    async backupDatabase(): Promise<void> {
+      throw new Error("Cadangan data hanya tersedia di aplikasi desktop");
+    },
+    async restoreDatabase(): Promise<void> {
+      throw new Error("Pulihkan data hanya tersedia di aplikasi desktop");
+    },
+
+    // ---- Pelanggan (CRM) ----
+    async listCustomers(query?: string): Promise<CustomerRow[]> {
+      const q = query?.trim().toLowerCase() ?? "";
+      return db.customers
+        .filter((c) => c.isActive)
+        .filter(
+          (c) => !q || c.name.toLowerCase().includes(q) || (c.phone ?? "").toLowerCase().includes(q),
+        )
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((c) => ({
+          ...c,
+          outstanding: db.receivables
+            .filter((r) => r.customerId === c.id && r.status === "OPEN")
+            .reduce((s, r) => s + (r.amount - r.paidAmount), 0),
+          totalSpent: db.sales
+            .filter((s) => s.customerId === c.id && (s.status === "COMPLETED" || s.status === "RETURNED"))
+            .reduce((sum, s) => sum + s.total, 0),
+        }));
+    },
+
+    async createCustomer(input: NewCustomerInput): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama pelanggan wajib diisi");
+      const id = uid();
+      db.customers.push({
+        id,
+        name,
+        phone: input.phone?.trim() || null,
+        address: input.address?.trim() || null,
+        note: input.note?.trim() || null,
+        isActive: true,
+      });
+      return id;
+    },
+
+    async updateCustomer(input: UpdateCustomerInput): Promise<void> {
+      const c = db.customers.find((x) => x.id === input.id);
+      if (!c) throw new Error("Pelanggan tidak ditemukan");
+      if (input.name !== undefined) c.name = input.name.trim();
+      if (input.phone !== undefined) c.phone = input.phone?.trim() || null;
+      if (input.address !== undefined) c.address = input.address?.trim() || null;
+      if (input.note !== undefined) c.note = input.note?.trim() || null;
+      if (input.isActive !== undefined) c.isActive = input.isActive;
+    },
+
+    async getCustomer(id: string): Promise<Customer | null> {
+      const c = db.customers.find((x) => x.id === id);
+      return c ? { ...c } : null;
+    },
+
+    // ---- Piutang (kasbon) ----
+    async listReceivables(opts): Promise<ReceivableRow[]> {
+      const custName = (id: string) => db.customers.find((c) => c.id === id)?.name ?? null;
+      return db.receivables
+        .filter(
+          (r) =>
+            (!opts?.customerId || r.customerId === opts.customerId) &&
+            (!opts?.status || r.status === opts.status),
+        )
+        .slice()
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .map((r) => ({
+          id: r.id,
+          customerId: r.customerId,
+          customerName: custName(r.customerId),
+          saleId: r.saleId,
+          saleNumber: r.saleId ? db.sales.find((s) => s.id === r.saleId)?.number ?? null : null,
+          amount: r.amount,
+          paidAmount: r.paidAmount,
+          remaining: r.amount - r.paidAmount,
+          status: r.status,
+          createdAt: r.createdAt,
+          note: r.note,
+        }));
+    },
+
+    async listReceivablePayments(receivableId: string): Promise<ReceivablePaymentRow[]> {
+      const nameOf = (id: string | null) => db.users.find((u) => u.id === id)?.name ?? null;
+      return db.receivablePayments
+        .filter((p) => p.receivableId === receivableId)
+        .slice()
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .map((p) => ({
+          id: p.id,
+          at: p.at,
+          amount: p.amount,
+          method: p.method,
+          userName: nameOf(p.userId),
+          note: p.note,
+        }));
+    },
+
+    async payReceivable(input: PayReceivableInput): Promise<void> {
+      const r = db.receivables.find((x) => x.id === input.receivableId);
+      if (!r) throw new Error("Piutang tidak ditemukan");
+      if (r.status === "PAID") throw new Error("Piutang sudah lunas");
+      const amt = Math.round(input.amount || 0);
+      const remaining = r.amount - r.paidAmount;
+      if (amt <= 0) throw new Error("Nominal harus lebih dari nol");
+      if (amt > remaining) throw new Error(`Nominal melebihi sisa piutang (${remaining})`);
+      const iso = new Date().toISOString();
+      db.receivablePayments.push({
+        id: uid(),
+        receivableId: r.id,
+        at: iso,
+        amount: amt,
+        method: input.method,
+        userId: input.userId ?? null,
+        note: input.note ?? null,
+      });
+      r.paidAmount += amt;
+      if (r.paidAmount >= r.amount) r.status = "PAID";
+      if (input.method === "CASH") {
+        const active = db.cashSessions.find((x) => x.status === "OPEN");
+        if (active)
+          db.cashMovements.push({
+            id: uid(),
+            sessionId: active.id,
+            at: iso,
+            type: "CASH_IN",
+            amount: amt,
+            note: "Pelunasan piutang",
+            userId: input.userId ?? null,
+          });
+      }
+    },
+
+    // ---- Pengeluaran operasional ----
+    async listExpenses(opts): Promise<ExpenseRow[]> {
+      const from = opts?.fromISO ? new Date(opts.fromISO).getTime() : -Infinity;
+      const to = opts?.toISO ? new Date(opts.toISO).getTime() : Infinity;
+      const nameOf = (id: string | null) => db.users.find((u) => u.id === id)?.name ?? null;
+      return db.expenses
+        .filter((e) => {
+          const t = new Date(e.at).getTime();
+          return t >= from && t <= to;
+        })
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, opts?.limit ?? 200)
+        .map((e) => ({
+          id: e.id,
+          at: e.at,
+          category: e.category,
+          amount: e.amount,
+          note: e.note,
+          userName: nameOf(e.userId),
+        }));
+    },
+
+    async createExpense(input: NewExpenseInput): Promise<string> {
+      const amt = Math.round(input.amount || 0);
+      if (amt <= 0) throw new Error("Nominal pengeluaran harus lebih dari nol");
+      const id = uid();
+      db.expenses.push({
+        id,
+        at: input.at ?? new Date().toISOString(),
+        category: input.category?.trim() || null,
+        amount: amt,
+        note: input.note?.trim() || null,
+        userId: input.userId ?? null,
+      });
+      return id;
+    },
+
+    async deleteExpense(id: string): Promise<void> {
+      db.expenses = db.expenses.filter((e) => e.id !== id);
+    },
+
+    async expensesTotal(fromISO: string, toISO: string): Promise<number> {
+      const from = new Date(fromISO).getTime();
+      const to = new Date(toISO).getTime();
+      return db.expenses
+        .filter((e) => {
+          const t = new Date(e.at).getTime();
+          return t >= from && t <= to;
+        })
+        .reduce((s, e) => s + e.amount, 0);
+    },
+
+    // ---- Batch & kedaluwarsa ----
+    async addStockBatch(input: NewBatchInput): Promise<string> {
+      if (!db.variants.some((v) => v.id === input.variantId))
+        throw new Error("Varian tidak ditemukan");
+      const id = uid();
+      db.stockBatches.push({
+        id,
+        variantId: input.variantId,
+        batchNo: input.batchNo?.trim() || null,
+        expiryDate: input.expiryDate || null,
+        qty: Math.max(0, Math.round(input.qty || 0)),
+        note: input.note?.trim() || null,
+        createdAt: new Date().toISOString(),
+      });
+      return id;
+    },
+
+    async listBatches(opts): Promise<StockBatchRow[]> {
+      const nameOf = (variantId: string) => {
+        const v = db.variants.find((x) => x.id === variantId);
+        const p = v ? db.products.find((pp) => pp.id === v.productId) : undefined;
+        return { productName: p?.name ?? "", variantName: v?.name ?? "" };
+      };
+      return db.stockBatches
+        .filter((b) => !opts?.variantId || b.variantId === opts.variantId)
+        .slice()
+        .sort((a, b) => {
+          if (!a.expiryDate) return 1;
+          if (!b.expiryDate) return -1;
+          return a.expiryDate.localeCompare(b.expiryDate);
+        })
+        .slice(0, opts?.limit ?? 500)
+        .map((b) => ({
+          id: b.id,
+          variantId: b.variantId,
+          ...nameOf(b.variantId),
+          batchNo: b.batchNo,
+          expiryDate: b.expiryDate,
+          qty: b.qty,
+          note: b.note,
+          createdAt: b.createdAt,
+        }));
+    },
+
+    async deleteBatch(id: string): Promise<void> {
+      db.stockBatches = db.stockBatches.filter((b) => b.id !== id);
     },
 
     async listSuppliers(): Promise<Supplier[]> {
@@ -1864,6 +2632,7 @@ export function createMockRepo(): Repo {
       const from = new Date(fromISO).getTime();
       const to = new Date(toISO).getTime();
       const inRange = db.sales.filter((sl) => {
+        if (sl.status !== "COMPLETED" && sl.status !== "RETURNED") return false;
         const t = new Date(sl.at).getTime();
         return t >= from && t <= to;
       });

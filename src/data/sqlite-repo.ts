@@ -8,7 +8,7 @@
 
 import Database from "@tauri-apps/plugin-sql";
 import { invoke } from "@tauri-apps/api/core";
-import { calcTotals, changeFor, lineTotal } from "@/domain/cart";
+import { calcTotals, changeFor, lineTotal, type CartLine } from "@/domain/cart";
 import {
   invoiceNumber,
   opnameNumber,
@@ -24,9 +24,18 @@ import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
   AdjustmentRow,
   Barcode,
+  CashMovementRow,
+  CashSession,
+  CashSessionSummary,
   Category,
+  Customer,
   CustomerGroup,
+  CustomerRow,
+  ExpenseRow,
+  HeldSaleRow,
   PayMethod,
+  ReceivablePaymentRow,
+  ReceivableRow,
   Permission,
   PrinterConfig,
   PrintPrefs,
@@ -35,7 +44,11 @@ import type {
   PurchaseOrderRow,
   PurchaseRow,
   ReceiptConfig,
+  SaleDetail,
+  SaleDetailItem,
+  SaleListRow,
   SalesReport,
+  StockBatchRow,
   StockLedgerRow,
   StockOpnameRow,
   StockTransferRow,
@@ -47,11 +60,22 @@ import type {
 } from "@/domain/types";
 import { mergePrintPrefs, mergeReceiptConfig } from "@/domain/types";
 import type {
+  AddCashMovementInput,
+  CloseCashSessionInput,
   CreateProductFullInput,
   CreatePurchaseInput,
   CreateSaleInput,
+  CreateSaleReturnInput,
   CreateTransferInput,
+  HeldSaleData,
+  HoldSaleInput,
+  NewBatchInput,
+  NewCustomerInput,
+  NewExpenseInput,
   NewProductInput,
+  OpenCashSessionInput,
+  PayReceivableInput,
+  UpdateCustomerInput,
   NewUserInput,
   NewVariantInput,
   Repo,
@@ -113,6 +137,61 @@ const VARIANT_STOCK_JOIN =
 // Barcode tunggal per varian (MIN agar deterministik bila >1).
 const VARIANT_BC_JOIN =
   "LEFT JOIN (SELECT variantId, MIN(code) AS code FROM Barcode WHERE variantId IS NOT NULL GROUP BY variantId) bc ON bc.variantId = v.id";
+
+// Kolom baku satu sesi kas (dengan nama pembuka & penutup).
+const CASH_SESSION_SELECT =
+  `SELECT cs.id, cs.openedAt, ou.name AS openedByName, cs.openingFloat,
+          cs.closedAt, cu.name AS closedByName, cs.countedCash, cs.expectedCash,
+          cs.status, cs.note
+   FROM CashSession cs
+   LEFT JOIN User ou ON ou.id = cs.openedBy
+   LEFT JOIN User cu ON cu.id = cs.closedBy`;
+
+// Rekap satu sesi kas: tunai, kas masuk/keluar, perkiraan laci & selisih.
+// Rentang = [openedAt, closedAt || sekarang]. Expected pakai snapshot bila sudah
+// ditutup, atau hitung langsung bila masih OPEN.
+async function buildCashSummary(
+  db: Database,
+  session: CashSession,
+): Promise<CashSessionSummary> {
+  const open = session.openedAt;
+  const close = session.closedAt ?? new Date().toISOString();
+
+  const byMethod = await db.select<{ method: PayMethod; amount: number; count: number }[]>(
+    `SELECT p.method, COALESCE(SUM(p.amount), 0) AS amount, COUNT(*) AS count
+     FROM Payment p JOIN Sale s ON s.id = p.saleId
+     WHERE s.status IN ('COMPLETED', 'RETURNED') AND p.at >= $1 AND p.at <= $2
+     GROUP BY p.method`,
+    [open, close],
+  );
+  const cashSales = byMethod.find((m) => m.method === "CASH")?.amount ?? 0;
+
+  const mv = await db.select<{ type: string; amount: number }[]>(
+    "SELECT type, amount FROM CashMovement WHERE sessionId = $1",
+    [session.id],
+  );
+  const cashIn = mv.filter((m) => m.type === "CASH_IN").reduce((s, m) => s + m.amount, 0);
+  const cashOut = mv.filter((m) => m.type === "CASH_OUT").reduce((s, m) => s + m.amount, 0);
+
+  const cnt = await db.select<{ c: number }[]>(
+    "SELECT COUNT(*) AS c FROM Sale WHERE status = 'COMPLETED' AND at >= $1 AND at <= $2",
+    [open, close],
+  );
+  const salesCount = cnt[0]?.c ?? 0;
+
+  const movements = await db.select<CashMovementRow[]>(
+    `SELECT cm.id, cm.at, cm.type, cm.amount, cm.note, u.name AS userName
+     FROM CashMovement cm LEFT JOIN User u ON u.id = cm.userId
+     WHERE cm.sessionId = $1 ORDER BY cm.at DESC`,
+    [session.id],
+  );
+
+  const liveExpected = session.openingFloat + cashSales + cashIn - cashOut;
+  const expectedCash = session.expectedCash ?? liveExpected;
+  const variance = session.countedCash == null ? null : session.countedCash - expectedCash;
+
+  return { session, cashSales, cashIn, cashOut, expectedCash, variance, salesCount, byMethod, movements };
+}
 
 export async function createSqliteRepo(): Promise<Repo> {
   const db = await Database.load("sqlite:pos.db"); // migrasi dijalankan otomatis
@@ -447,12 +526,13 @@ export async function createSqliteRepo(): Promise<Repo> {
       }
       // Override harga grosir/reseller per varian.
       const priceRows = await db.select<
-        { variantId: string; groupId: string; unitName: string; price: number }[]
-      >("SELECT variantId, groupId, unitName, price FROM VariantPrice");
+        { variantId: string; groupId: string; unitName: string; minQty: number; price: number }[]
+      >("SELECT variantId, groupId, unitName, minQty, price FROM VariantPrice");
       for (const pr of priceRows) {
         variantById.get(pr.variantId)?.prices.push({
           groupId: pr.groupId,
           unitName: pr.unitName,
+          minQty: pr.minQty,
           price: pr.price,
         });
       }
@@ -1113,9 +1193,10 @@ export async function createSqliteRepo(): Promise<Repo> {
       for (const p of prices) {
         const price = Math.round(p.price);
         if (!Number.isFinite(price) || price < 0) continue;
+        const minQty = Math.max(1, Math.round(p.minQty || 1));
         await db.execute(
-          "INSERT INTO VariantPrice (id, variantId, groupId, unitName, price, createdAt) VALUES ($1, $2, $3, $4, $5, $6)",
-          [uid(), variantId, p.groupId, p.unitName, price, nowIso()],
+          "INSERT INTO VariantPrice (id, variantId, groupId, unitName, minQty, price, createdAt) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+          [uid(), variantId, p.groupId, p.unitName, minQty, price, nowIso()],
         );
       }
     },
@@ -1162,7 +1243,12 @@ export async function createSqliteRepo(): Promise<Repo> {
 
       const totals = calcTotals(input.items, input.orderDiscount ?? 0);
       const paid = input.payments.reduce((s, p) => s + p.amount, 0);
-      if (paid < totals.total) throw new Error("Pembayaran kurang dari total");
+      const customerId = input.customerId ?? null;
+      const creditAmount = Math.max(0, totals.total - paid);
+      if (creditAmount > 0 && !customerId)
+        throw new Error(
+          "Pembayaran kurang dari total. Pilih pelanggan untuk mencatat sisanya sebagai piutang.",
+        );
       const change = changeFor(totals.total, paid);
 
       const now = new Date();
@@ -1203,6 +1289,7 @@ export async function createSqliteRepo(): Promise<Repo> {
         productId: string;
         variantId: string;
         warehouseId: string;
+        type: string;
         qty: number;
         ref: string;
         at: string;
@@ -1232,6 +1319,7 @@ export async function createSqliteRepo(): Promise<Repo> {
           productId: row.productId,
           variantId: l.variantId,
           warehouseId: DEFAULT_WAREHOUSE_ID,
+          type: "SALE",
           qty: -(l.qty * factor), // kurangi stok dalam satuan dasar
           ref: number,
           at: iso,
@@ -1252,6 +1340,11 @@ export async function createSqliteRepo(): Promise<Repo> {
         at: iso,
       }));
 
+      const receivable =
+        creditAmount > 0
+          ? { id: uid(), customerId, saleId, amount: creditAmount, createdAt: iso, note: null }
+          : null;
+
       await invoke("create_sale_tx", {
         payload: {
           sale: {
@@ -1259,6 +1352,7 @@ export async function createSqliteRepo(): Promise<Repo> {
             number,
             at: iso,
             cashierId,
+            status: "COMPLETED",
             subtotal: totals.subtotal,
             discount: totals.discount,
             tax: totals.tax,
@@ -1266,10 +1360,13 @@ export async function createSqliteRepo(): Promise<Repo> {
             paid,
             change,
             note: input.note ?? null,
+            refSaleId: null,
+            customerId,
           },
           items: itemRows,
           movements: movementRows,
           payments: paymentRows,
+          receivable,
         },
       });
 
@@ -1289,6 +1386,603 @@ export async function createSqliteRepo(): Promise<Repo> {
         items,
         paymentList,
       };
+    },
+
+    // ---- Tahan transaksi (open bill) ----
+    async holdSale(input: HoldSaleInput): Promise<string> {
+      if (!input.items.length) throw new Error("Keranjang kosong");
+      const totals = calcTotals(input.items);
+      const id = uid();
+      const itemCount = input.items.reduce((s, l) => s + l.qty, 0);
+      const data = JSON.stringify({
+        lines: input.items,
+        groupId: input.groupId,
+        note: input.note ?? null,
+      });
+      await db.execute(
+        "INSERT INTO HeldSale (id, label, at, cashierId, itemCount, total, data) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        [id, input.label?.trim() || null, nowIso(), input.cashierId ?? null, itemCount, totals.total, data],
+      );
+      return id;
+    },
+
+    async listHeldSales(): Promise<HeldSaleRow[]> {
+      return db.select<HeldSaleRow[]>(
+        "SELECT id, label, at, itemCount, total FROM HeldSale ORDER BY at DESC",
+      );
+    },
+
+    async getHeldSale(id: string): Promise<HeldSaleData | null> {
+      const rows = await db.select<{ data: string }[]>(
+        "SELECT data FROM HeldSale WHERE id = $1",
+        [id],
+      );
+      if (!rows[0]) return null;
+      const parsed = JSON.parse(rows[0].data) as Partial<HeldSaleData>;
+      return {
+        groupId: parsed.groupId ?? "",
+        note: parsed.note ?? null,
+        lines: (parsed.lines ?? []) as CartLine[],
+      };
+    },
+
+    async deleteHeldSale(id: string): Promise<void> {
+      await db.execute("DELETE FROM HeldSale WHERE id = $1", [id]);
+    },
+
+    // ---- Riwayat & koreksi penjualan ----
+    async listSales(opts): Promise<SaleListRow[]> {
+      const args: (string | number)[] = [];
+      const where: string[] = [];
+      if (opts?.fromISO) {
+        args.push(opts.fromISO);
+        where.push(`s.at >= $${args.length}`);
+      }
+      if (opts?.toISO) {
+        args.push(opts.toISO);
+        where.push(`s.at <= $${args.length}`);
+      }
+      if (opts?.customerId) {
+        args.push(opts.customerId);
+        where.push(`s.customerId = $${args.length}`);
+      }
+      args.push(opts?.limit ?? 100);
+      const limitPh = `$${args.length}`;
+      const sql =
+        `SELECT s.id, s.number, s.at, s.status, s.total, s.refSaleId, u.name AS cashierName
+         FROM Sale s LEFT JOIN User u ON u.id = s.cashierId` +
+        (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
+        ` ORDER BY s.at DESC LIMIT ${limitPh}`;
+      return db.select<SaleListRow[]>(sql, args);
+    },
+
+    async getSaleDetail(id: string): Promise<SaleDetail | null> {
+      const rows = await db.select<
+        (Omit<SaleDetail, "items" | "payments" | "refNumber"> & { refNumber: string | null })[]
+      >(
+        `SELECT s.id, s.number, s.at, s.cashierId, u.name AS cashierName,
+                cu.name AS customerName, s.status,
+                s.subtotal, s.discount, s.tax, s.total, s.paid, s.change, s.note,
+                s.refSaleId, o.number AS refNumber
+         FROM Sale s
+         LEFT JOIN User u ON u.id = s.cashierId
+         LEFT JOIN Customer cu ON cu.id = s.customerId
+         LEFT JOIN Sale o ON o.id = s.refSaleId
+         WHERE s.id = $1`,
+        [id],
+      );
+      const head = rows[0];
+      if (!head) return null;
+
+      const itemRows = await db.select<Omit<SaleDetailItem, "returnedQty">[]>(
+        `SELECT id, productId, variantId, name, qty, price, cost, unitName, unitFactor, discount, lineTotal
+         FROM SaleItem WHERE saleId = $1`,
+        [id],
+      );
+      // Qty yang sudah diretur sebelumnya (per varian + satuan) dari nota retur.
+      const retRows = await db.select<{ variantId: string; unitName: string; qty: number }[]>(
+        `SELECT si.variantId, si.unitName, si.qty
+         FROM SaleItem si JOIN Sale s ON s.id = si.saleId
+         WHERE s.refSaleId = $1 AND s.status = 'RETURNED'`,
+        [id],
+      );
+      const returnedBy = new Map<string, number>();
+      for (const r of retRows) {
+        const k = `${r.variantId}|${r.unitName}`;
+        returnedBy.set(k, (returnedBy.get(k) ?? 0) - r.qty); // qty retur negatif → akumulasi positif
+      }
+      const items: SaleDetailItem[] = itemRows.map((it) => ({
+        ...it,
+        returnedQty: returnedBy.get(`${it.variantId}|${it.unitName}`) ?? 0,
+      }));
+
+      const payments = await db.select<{ method: PayMethod; amount: number }[]>(
+        "SELECT method, amount FROM Payment WHERE saleId = $1",
+        [id],
+      );
+
+      return { ...head, items, payments };
+    },
+
+    async voidSale(id: string, reason?: string): Promise<void> {
+      const rows = await db.select<{ status: string; number: string }[]>(
+        "SELECT status, number FROM Sale WHERE id = $1",
+        [id],
+      );
+      const head = rows[0];
+      if (!head) throw new Error("Transaksi tidak ditemukan");
+      if (head.status !== "COMPLETED")
+        throw new Error("Hanya transaksi selesai yang dapat divoid");
+      const rc = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM Sale WHERE refSaleId = $1 AND status = 'RETURNED'",
+        [id],
+      );
+      if ((rc[0]?.c ?? 0) > 0)
+        throw new Error("Transaksi sudah memiliki retur; tidak dapat divoid");
+
+      const items = await db.select<
+        { productId: string; variantId: string; qty: number; unitFactor: number }[]
+      >(
+        "SELECT productId, variantId, qty, unitFactor FROM SaleItem WHERE saleId = $1",
+        [id],
+      );
+      const iso = nowIso();
+      const movements = items.map((it) => ({
+        id: uid(),
+        productId: it.productId,
+        variantId: it.variantId,
+        warehouseId: DEFAULT_WAREHOUSE_ID,
+        type: "RETURN",
+        qty: it.qty * (it.unitFactor || 1), // kembalikan stok (satuan dasar)
+        ref: head.number,
+        at: iso,
+        userId: null,
+      }));
+      await invoke("void_sale_tx", {
+        payload: {
+          saleId: id,
+          note: reason ? `VOID: ${reason}` : "VOID",
+          movements,
+        },
+      });
+    },
+
+    async createSaleReturn(input: CreateSaleReturnInput) {
+      if (!input.items.length) throw new Error("Pilih minimal satu item untuk diretur");
+      const orig = await db.select<{ id: string; status: string; number: string }[]>(
+        "SELECT id, status, number FROM Sale WHERE id = $1",
+        [input.originalSaleId],
+      );
+      const head = orig[0];
+      if (!head) throw new Error("Nota asal tidak ditemukan");
+      if (head.status !== "COMPLETED")
+        throw new Error("Hanya transaksi selesai yang dapat diretur");
+
+      // Item asli (sumber kebenaran harga/HPP) + qty yang sudah diretur.
+      const origItems = await db.select<
+        {
+          id: string;
+          productId: string;
+          variantId: string;
+          name: string;
+          qty: number;
+          price: number;
+          cost: number;
+          unitName: string;
+          unitFactor: number;
+          discount: number;
+          lineTotal: number;
+        }[]
+      >(
+        `SELECT id, productId, variantId, name, qty, price, cost, unitName, unitFactor, discount, lineTotal
+         FROM SaleItem WHERE saleId = $1`,
+        [input.originalSaleId],
+      );
+      const origMap = new Map(origItems.map((o) => [o.id, o]));
+      const retRows = await db.select<{ variantId: string; unitName: string; qty: number }[]>(
+        `SELECT si.variantId, si.unitName, si.qty
+         FROM SaleItem si JOIN Sale s ON s.id = si.saleId
+         WHERE s.refSaleId = $1 AND s.status = 'RETURNED'`,
+        [input.originalSaleId],
+      );
+      const returnedBy = new Map<string, number>();
+      for (const r of retRows) {
+        const k = `${r.variantId}|${r.unitName}`;
+        returnedBy.set(k, (returnedBy.get(k) ?? 0) - r.qty);
+      }
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const returnSaleId = uid();
+      const cashierId = input.cashierId ?? null;
+
+      const itemRows: {
+        id: string;
+        saleId: string;
+        productId: string;
+        variantId: string;
+        name: string;
+        qty: number;
+        price: number;
+        cost: number;
+        unitName: string;
+        unitFactor: number;
+        discount: number;
+        lineTotal: number;
+      }[] = [];
+      const movementRows: {
+        id: string;
+        productId: string;
+        variantId: string;
+        warehouseId: string;
+        type: string;
+        qty: number;
+        ref: string;
+        at: string;
+        userId: string | null;
+      }[] = [];
+      let subtotal = 0;
+      let discountSum = 0;
+      let refund = 0;
+
+      for (const line of input.items) {
+        const oi = origMap.get(line.saleItemId);
+        if (!oi) throw new Error("Item retur tidak ada pada nota asal");
+        if (!Number.isFinite(line.qty) || line.qty <= 0)
+          throw new Error(`Qty retur tidak valid untuk "${oi.name}"`);
+        const already = returnedBy.get(`${oi.variantId}|${oi.unitName}`) ?? 0;
+        const avail = oi.qty - already;
+        if (line.qty > avail)
+          throw new Error(
+            `Qty retur "${oi.name}" melebihi yang tersedia (sisa ${avail})`,
+          );
+        const unitNet = Math.round(oi.lineTotal / oi.qty); // net per satuan (setelah diskon baris)
+        const retNet = unitNet * line.qty;
+        const gross = oi.price * line.qty;
+        const discPortion = Math.max(0, gross - retNet);
+
+        itemRows.push({
+          id: uid(),
+          saleId: returnSaleId,
+          productId: oi.productId,
+          variantId: oi.variantId,
+          name: oi.name,
+          qty: -line.qty,
+          price: oi.price,
+          cost: oi.cost,
+          unitName: oi.unitName,
+          unitFactor: oi.unitFactor,
+          discount: -discPortion,
+          lineTotal: -retNet,
+        });
+        movementRows.push({
+          id: uid(),
+          productId: oi.productId,
+          variantId: oi.variantId,
+          warehouseId: DEFAULT_WAREHOUSE_ID,
+          type: "RETURN",
+          qty: line.qty * (oi.unitFactor || 1), // stok kembali (satuan dasar)
+          ref: head.number,
+          at: iso,
+          userId: cashierId,
+        });
+        subtotal += gross;
+        discountSum += discPortion;
+        refund += retNet;
+      }
+
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).toISOString();
+      const cnt = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM Sale WHERE at >= $1",
+        [startOfDay],
+      );
+      const number = invoiceNumber(now, (cnt[0]?.c ?? 0) + 1);
+
+      await invoke("create_sale_tx", {
+        payload: {
+          sale: {
+            id: returnSaleId,
+            number,
+            at: iso,
+            cashierId,
+            status: "RETURNED",
+            subtotal: -subtotal,
+            discount: -discountSum,
+            tax: 0,
+            total: -refund,
+            paid: -refund,
+            change: 0,
+            note: input.reason ? `Retur: ${input.reason}` : `Retur dari ${head.number}`,
+            refSaleId: input.originalSaleId,
+            customerId: null,
+          },
+          items: itemRows,
+          movements: movementRows,
+          payments: [
+            { id: uid(), saleId: returnSaleId, method: input.method, amount: -refund, at: iso },
+          ],
+        },
+      });
+
+      return { id: returnSaleId, number, total: -refund };
+    },
+
+    // ---- Shift / sesi kas ----
+    async openCashSession(input: OpenCashSessionInput): Promise<string> {
+      const active = await db.select<{ id: string }[]>(
+        "SELECT id FROM CashSession WHERE status = 'OPEN' LIMIT 1",
+      );
+      if (active[0])
+        throw new Error("Masih ada shift terbuka. Tutup dulu sebelum membuka yang baru.");
+      const id = uid();
+      await db.execute(
+        "INSERT INTO CashSession (id, openedAt, openedBy, openingFloat, status, note) VALUES ($1, $2, $3, $4, 'OPEN', $5)",
+        [id, nowIso(), input.userId ?? null, Math.max(0, Math.round(input.openingFloat || 0)), input.note ?? null],
+      );
+      return id;
+    },
+
+    async getActiveCashSession(): Promise<CashSessionSummary | null> {
+      const rows = await db.select<CashSession[]>(
+        `${CASH_SESSION_SELECT} WHERE cs.status = 'OPEN' LIMIT 1`,
+      );
+      return rows[0] ? buildCashSummary(db, rows[0]) : null;
+    },
+
+    async addCashMovement(input: AddCashMovementInput): Promise<void> {
+      const active = await db.select<{ id: string }[]>(
+        "SELECT id FROM CashSession WHERE status = 'OPEN' LIMIT 1",
+      );
+      if (!active[0]) throw new Error("Belum ada shift terbuka");
+      const amt = Math.round(input.amount || 0);
+      if (amt <= 0) throw new Error("Nominal harus lebih dari nol");
+      await db.execute(
+        "INSERT INTO CashMovement (id, sessionId, at, type, amount, note, userId) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        [uid(), active[0].id, nowIso(), input.type, amt, input.note ?? null, input.userId ?? null],
+      );
+    },
+
+    async closeCashSession(input: CloseCashSessionInput): Promise<void> {
+      const rows = await db.select<CashSession[]>(
+        `${CASH_SESSION_SELECT} WHERE cs.status = 'OPEN' LIMIT 1`,
+      );
+      if (!rows[0]) throw new Error("Belum ada shift terbuka");
+      const summary = await buildCashSummary(db, rows[0]);
+      const counted = Math.max(0, Math.round(input.countedCash || 0));
+      await db.execute(
+        "UPDATE CashSession SET status = 'CLOSED', closedAt = $1, closedBy = $2, countedCash = $3, expectedCash = $4, note = COALESCE($5, note) WHERE id = $6",
+        [nowIso(), input.userId ?? null, counted, summary.expectedCash, input.note ?? null, rows[0].id],
+      );
+    },
+
+    async listCashSessions(limit = 50): Promise<CashSession[]> {
+      return db.select<CashSession[]>(
+        `${CASH_SESSION_SELECT} ORDER BY cs.openedAt DESC LIMIT $1`,
+        [limit],
+      );
+    },
+
+    async getCashSessionSummary(id: string): Promise<CashSessionSummary | null> {
+      const rows = await db.select<CashSession[]>(`${CASH_SESSION_SELECT} WHERE cs.id = $1`, [id]);
+      return rows[0] ? buildCashSummary(db, rows[0]) : null;
+    },
+
+    // ---- Cadangan & pulihkan database ----
+    async backupDatabase(dest: string): Promise<void> {
+      await invoke("backup_database", { dest });
+    },
+    async restoreDatabase(src: string): Promise<void> {
+      await invoke("restore_database", { src });
+    },
+
+    // ---- Pelanggan (CRM) ----
+    async listCustomers(query?: string): Promise<CustomerRow[]> {
+      const args: string[] = [];
+      let filter = "WHERE c.isActive = 1";
+      if (query && query.trim()) {
+        const q = `%${query.trim().toLowerCase()}%`;
+        args.push(q, q);
+        filter += " AND (lower(c.name) LIKE $1 OR lower(COALESCE(c.phone, '')) LIKE $2)";
+      }
+      const rows = await db.select<(Omit<CustomerRow, "isActive"> & { isActive: number })[]>(
+        `SELECT c.id, c.name, c.phone, c.address, c.note, c.isActive,
+                COALESCE((SELECT SUM(r.amount - r.paidAmount) FROM Receivable r
+                          WHERE r.customerId = c.id AND r.status = 'OPEN'), 0) AS outstanding,
+                COALESCE((SELECT SUM(s.total) FROM Sale s
+                          WHERE s.customerId = c.id AND s.status IN ('COMPLETED', 'RETURNED')), 0) AS totalSpent
+         FROM Customer c ${filter} ORDER BY c.name`,
+        args,
+      );
+      return rows.map((r) => ({ ...r, isActive: !!r.isActive }));
+    },
+
+    async createCustomer(input: NewCustomerInput): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama pelanggan wajib diisi");
+      const id = uid();
+      await db.execute(
+        "INSERT INTO Customer (id, name, phone, address, note, isActive, createdAt) VALUES ($1, $2, $3, $4, $5, 1, $6)",
+        [id, name, input.phone?.trim() || null, input.address?.trim() || null, input.note?.trim() || null, nowIso()],
+      );
+      return id;
+    },
+
+    async updateCustomer(input: UpdateCustomerInput): Promise<void> {
+      const sets: string[] = [];
+      const args: (string | number | null)[] = [];
+      const add = (col: string, val: string | number | null) => {
+        args.push(val);
+        sets.push(`${col} = $${args.length}`);
+      };
+      if (input.name !== undefined) add("name", input.name.trim());
+      if (input.phone !== undefined) add("phone", input.phone?.trim() || null);
+      if (input.address !== undefined) add("address", input.address?.trim() || null);
+      if (input.note !== undefined) add("note", input.note?.trim() || null);
+      if (input.isActive !== undefined) add("isActive", input.isActive ? 1 : 0);
+      if (!sets.length) return;
+      args.push(input.id);
+      await db.execute(`UPDATE Customer SET ${sets.join(", ")} WHERE id = $${args.length}`, args);
+    },
+
+    async getCustomer(id: string): Promise<Customer | null> {
+      const rows = await db.select<(Omit<Customer, "isActive"> & { isActive: number })[]>(
+        "SELECT id, name, phone, address, note, isActive FROM Customer WHERE id = $1",
+        [id],
+      );
+      return rows[0] ? { ...rows[0], isActive: !!rows[0].isActive } : null;
+    },
+
+    // ---- Piutang (kasbon) ----
+    async listReceivables(opts): Promise<ReceivableRow[]> {
+      const args: string[] = [];
+      const where: string[] = [];
+      if (opts?.customerId) {
+        args.push(opts.customerId);
+        where.push(`r.customerId = $${args.length}`);
+      }
+      if (opts?.status) {
+        args.push(opts.status);
+        where.push(`r.status = $${args.length}`);
+      }
+      const sql =
+        `SELECT r.id, r.customerId, c.name AS customerName, r.saleId, s.number AS saleNumber,
+                r.amount, r.paidAmount, (r.amount - r.paidAmount) AS remaining,
+                r.status, r.createdAt, r.note
+         FROM Receivable r
+         LEFT JOIN Customer c ON c.id = r.customerId
+         LEFT JOIN Sale s ON s.id = r.saleId` +
+        (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
+        ` ORDER BY r.createdAt DESC`;
+      return db.select<ReceivableRow[]>(sql, args);
+    },
+
+    async listReceivablePayments(receivableId: string): Promise<ReceivablePaymentRow[]> {
+      return db.select<ReceivablePaymentRow[]>(
+        `SELECT rp.id, rp.at, rp.amount, rp.method, u.name AS userName, rp.note
+         FROM ReceivablePayment rp LEFT JOIN User u ON u.id = rp.userId
+         WHERE rp.receivableId = $1 ORDER BY rp.at DESC`,
+        [receivableId],
+      );
+    },
+
+    async payReceivable(input: PayReceivableInput): Promise<void> {
+      const rows = await db.select<{ amount: number; paidAmount: number; status: string }[]>(
+        "SELECT amount, paidAmount, status FROM Receivable WHERE id = $1",
+        [input.receivableId],
+      );
+      const r = rows[0];
+      if (!r) throw new Error("Piutang tidak ditemukan");
+      if (r.status === "PAID") throw new Error("Piutang sudah lunas");
+      const amt = Math.round(input.amount || 0);
+      const remaining = r.amount - r.paidAmount;
+      if (amt <= 0) throw new Error("Nominal harus lebih dari nol");
+      if (amt > remaining)
+        throw new Error(`Nominal melebihi sisa piutang (${remaining})`);
+      const iso = nowIso();
+      await db.execute(
+        "INSERT INTO ReceivablePayment (id, receivableId, at, amount, method, userId, note) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        [uid(), input.receivableId, iso, amt, input.method, input.userId ?? null, input.note ?? null],
+      );
+      const newPaid = r.paidAmount + amt;
+      await db.execute(
+        "UPDATE Receivable SET paidAmount = $1, status = $2 WHERE id = $3",
+        [newPaid, newPaid >= r.amount ? "PAID" : "OPEN", input.receivableId],
+      );
+      // Pelunasan tunai saat shift terbuka → catat kas masuk agar laci konsisten.
+      if (input.method === "CASH") {
+        const active = await db.select<{ id: string }[]>(
+          "SELECT id FROM CashSession WHERE status = 'OPEN' LIMIT 1",
+        );
+        if (active[0]) {
+          await db.execute(
+            "INSERT INTO CashMovement (id, sessionId, at, type, amount, note, userId) VALUES ($1, $2, $3, 'CASH_IN', $4, $5, $6)",
+            [uid(), active[0].id, iso, amt, "Pelunasan piutang", input.userId ?? null],
+          );
+        }
+      }
+    },
+
+    // ---- Pengeluaran operasional ----
+    async listExpenses(opts): Promise<ExpenseRow[]> {
+      const args: (string | number)[] = [];
+      const where: string[] = [];
+      if (opts?.fromISO) {
+        args.push(opts.fromISO);
+        where.push(`e.at >= $${args.length}`);
+      }
+      if (opts?.toISO) {
+        args.push(opts.toISO);
+        where.push(`e.at <= $${args.length}`);
+      }
+      args.push(opts?.limit ?? 200);
+      const sql =
+        `SELECT e.id, e.at, e.category, e.amount, e.note, u.name AS userName
+         FROM Expense e LEFT JOIN User u ON u.id = e.userId` +
+        (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
+        ` ORDER BY e.at DESC LIMIT $${args.length}`;
+      return db.select<ExpenseRow[]>(sql, args);
+    },
+
+    async createExpense(input: NewExpenseInput): Promise<string> {
+      const amt = Math.round(input.amount || 0);
+      if (amt <= 0) throw new Error("Nominal pengeluaran harus lebih dari nol");
+      const id = uid();
+      await db.execute(
+        "INSERT INTO Expense (id, at, category, amount, note, userId) VALUES ($1, $2, $3, $4, $5, $6)",
+        [id, input.at ?? nowIso(), input.category?.trim() || null, amt, input.note?.trim() || null, input.userId ?? null],
+      );
+      return id;
+    },
+
+    async deleteExpense(id: string): Promise<void> {
+      await db.execute("DELETE FROM Expense WHERE id = $1", [id]);
+    },
+
+    async expensesTotal(fromISO: string, toISO: string): Promise<number> {
+      const rows = await db.select<{ total: number }[]>(
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM Expense WHERE at >= $1 AND at <= $2",
+        [fromISO, toISO],
+      );
+      return rows[0]?.total ?? 0;
+    },
+
+    // ---- Batch & kedaluwarsa ----
+    async addStockBatch(input: NewBatchInput): Promise<string> {
+      const qty = Math.max(0, Math.round(input.qty || 0));
+      const id = uid();
+      await db.execute(
+        "INSERT INTO StockBatch (id, variantId, batchNo, expiryDate, qty, note, createdAt) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        [id, input.variantId, input.batchNo?.trim() || null, input.expiryDate || null, qty, input.note?.trim() || null, nowIso()],
+      );
+      return id;
+    },
+
+    async listBatches(opts): Promise<StockBatchRow[]> {
+      const args: (string | number)[] = [];
+      const where: string[] = [];
+      if (opts?.variantId) {
+        args.push(opts.variantId);
+        where.push(`b.variantId = $${args.length}`);
+      }
+      args.push(opts?.limit ?? 500);
+      // expiryDate null diletakkan di akhir (kedaluwarsa dulu, tanpa tanggal terakhir).
+      const sql =
+        `SELECT b.id, b.variantId, p.name AS productName, v.name AS variantName,
+                b.batchNo, b.expiryDate, b.qty, b.note, b.createdAt
+         FROM StockBatch b
+         JOIN ProductVariant v ON v.id = b.variantId
+         JOIN Product p ON p.id = v.productId` +
+        (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
+        ` ORDER BY b.expiryDate IS NULL, b.expiryDate ASC LIMIT $${args.length}`;
+      return db.select<StockBatchRow[]>(sql, args);
+    },
+
+    async deleteBatch(id: string): Promise<void> {
+      await db.execute("DELETE FROM StockBatch WHERE id = $1", [id]);
     },
 
     async listSuppliers(): Promise<Supplier[]> {
@@ -1832,7 +2526,7 @@ export async function createSqliteRepo(): Promise<Repo> {
 
     async getSalesReport(fromISO: string, toISO: string): Promise<SalesReport> {
       const sales = await db.select<{ number: string; at: string; total: number }[]>(
-        "SELECT number, at, total FROM Sale WHERE at >= $1 AND at <= $2 AND status = 'COMPLETED' ORDER BY at",
+        "SELECT number, at, total FROM Sale WHERE at >= $1 AND at <= $2 AND status IN ('COMPLETED', 'RETURNED') ORDER BY at",
         [fromISO, toISO],
       );
       const items = await db.select<
@@ -1848,12 +2542,12 @@ export async function createSqliteRepo(): Promise<Repo> {
       >(
         `SELECT si.productId, si.name, si.qty, si.price, si.cost, si.unitFactor, si.lineTotal
          FROM SaleItem si JOIN Sale s ON s.id = si.saleId
-         WHERE s.at >= $1 AND s.at <= $2 AND s.status = 'COMPLETED'`,
+         WHERE s.at >= $1 AND s.at <= $2 AND s.status IN ('COMPLETED', 'RETURNED')`,
         [fromISO, toISO],
       );
       const pays = await db.select<{ method: PayMethod; amount: number }[]>(
         `SELECT p.method, p.amount FROM Payment p JOIN Sale s ON s.id = p.saleId
-         WHERE s.at >= $1 AND s.at <= $2 AND s.status = 'COMPLETED'`,
+         WHERE s.at >= $1 AND s.at <= $2 AND s.status IN ('COMPLETED', 'RETURNED')`,
         [fromISO, toISO],
       );
       // HPP sudah di-snapshot di SaleItem.cost → tak perlu query harga beli terkini.

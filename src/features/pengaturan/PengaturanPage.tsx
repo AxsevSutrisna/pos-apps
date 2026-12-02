@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { getRepo } from "@/data/repo";
+import { getRepo, isTauri } from "@/data/repo";
 import { printReceipt, printReceiptSystem } from "@/services/printing";
+import { backupDatabase, restoreDatabase } from "@/services/backup";
 import { formatReceiptText } from "@/domain/receipt";
 import type { PrinterConfig, PrintMethod, PrintPrefs, StoreInfo } from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
@@ -24,7 +25,7 @@ export function PengaturanPage() {
         <p className="text-sm text-ink-muted">Info toko &amp; pencetakan struk</p>
       </header>
 
-      <div className="px-6 py-5">
+      <div className="space-y-5 px-6 py-5">
         {loadError ? (
           <ErrorState message={loadError} onRetry={reload} />
         ) : loading || !data ? (
@@ -36,6 +37,7 @@ export function PengaturanPage() {
             initialPrefs={data.printPrefs}
           />
         )}
+        <BackupCard />
       </div>
     </div>
   );
@@ -281,6 +283,116 @@ function SettingsForm({
         {saving ? "Menyimpan…" : "Simpan Pengaturan"}
       </button>
     </form>
+  );
+}
+
+function BackupCard() {
+  const desktop = isTauri();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+
+  async function doBackup() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const path = await backupDatabase();
+      setNotice(path ? `Cadangan tersimpan: ${path}` : "Dibatalkan.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal membuat cadangan");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function doRestore() {
+    setConfirmRestore(false);
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const ok = await restoreDatabase();
+      if (ok) {
+        setNotice("Data dipulihkan. Memuat ulang aplikasi…");
+        setTimeout(() => location.reload(), 1200);
+      } else {
+        setNotice("Dibatalkan.");
+        setBusy(false);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal memulihkan data");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="rounded-2xl border border-line bg-card p-6 shadow-card">
+      <h2 className="text-base font-bold">Cadangan Data</h2>
+      <p className="mb-4 text-sm text-ink-muted">
+        Simpan seluruh data (produk, stok, transaksi, pengaturan) ke satu berkas, atau pulihkan
+        dari cadangan. Rutin lakukan cadangan — data tersimpan hanya di komputer ini.
+      </p>
+      {!desktop && (
+        <p className="mb-3 rounded-lg bg-subtle px-3 py-2 text-xs text-ink-muted">
+          Fitur ini hanya berjalan di aplikasi desktop.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={doBackup}
+          disabled={busy || !desktop}
+          className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
+        >
+          Buat cadangan
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirmRestore(true)}
+          disabled={busy || !desktop}
+          className="rounded-xl border border-line px-4 py-2 text-sm font-semibold text-ink transition hover:bg-subtle disabled:opacity-50"
+        >
+          Pulihkan dari cadangan
+        </button>
+      </div>
+
+      {confirmRestore && (
+        <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/40">
+          <p className="text-sm font-medium text-amber-800 dark:text-amber-300">
+            Memulihkan akan MENGGANTI seluruh data saat ini dengan isi berkas cadangan. Lanjutkan?
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={doRestore}
+              className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700"
+            >
+              Ya, pulihkan
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmRestore(false)}
+              className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-subtle"
+            >
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <p className="mt-3 break-all rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="mt-3 break-all rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+          {notice}
+        </p>
+      )}
+    </section>
   );
 }
 

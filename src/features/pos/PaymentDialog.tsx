@@ -2,15 +2,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRupiah } from "@/domain/format";
 import type { PayMethod } from "@/domain/types";
 
+export interface Tender {
+  method: PayMethod;
+  amount: number;
+}
+
 export interface SaleResult {
   change: number;
-  method: PayMethod;
   paid: number;
+  outstanding: number; // sisa jadi piutang (0 bila lunas)
+  payments: Tender[];
   receiptText: string;
   printNote: string | null;
 }
 
-// Pecahan uang umum untuk tombol cepat (menghindari ketik nol berulang).
+// Pecahan uang umum untuk mengisi cepat tender tunai.
 const QUICK_CASH = [5000, 10000, 20000, 50000, 100000];
 
 const METHODS: { key: PayMethod; label: string }[] = [
@@ -19,11 +25,18 @@ const METHODS: { key: PayMethod; label: string }[] = [
   { key: "CARD", label: "Kartu" },
 ];
 
+const METHOD_LABEL: Record<PayMethod, string> = {
+  CASH: "Tunai",
+  QRIS: "QRIS",
+  CARD: "Kartu",
+};
+
 export function PaymentDialog({
   total,
   busy,
   error,
   result,
+  customerName,
   onPay,
   onClose,
   onNewTransaction,
@@ -33,21 +46,23 @@ export function PaymentDialog({
   busy: boolean;
   error: string | null;
   result: SaleResult | null;
-  onPay: (method: PayMethod, paid: number) => void;
+  customerName?: string | null;
+  onPay: (payments: Tender[]) => void;
   onClose: () => void;
   onNewTransaction: () => void;
   onReprint?: () => void;
 }) {
-  const [method, setMethod] = useState<PayMethod>("CASH");
-  const [paid, setPaid] = useState(0);
+  // Default: satu tender tunai sebesar total (jalur cepat kasir).
+  const [tenders, setTenders] = useState<Tender[]>([{ method: "CASH", amount: total }]);
   const dialogRef = useRef<HTMLDivElement>(null);
 
-  const amount = method === "CASH" ? paid : total;
-  const change = Math.max(0, amount - total);
-  const enough = method !== "CASH" || paid >= total;
+  const sumTenders = tenders.reduce((s, t) => s + (t.amount || 0), 0);
+  const remaining = Math.max(0, total - sumTenders);
+  const change = Math.max(0, sumTenders - total);
+  const hasCustomer = !!customerName;
+  // Boleh bayar bila lunas/lebih, atau sisa dijadikan piutang (ada pelanggan).
+  const canConfirm = remaining <= 0 || hasCustomer;
 
-  // Pindahkan fokus ke dialog saat dibuka (PayView tak punya autoFocus);
-  // kembalikan ke elemen pemicu saat ditutup.
   useEffect(() => {
     const dialog = dialogRef.current;
     const previouslyFocused = document.activeElement as HTMLElement | null;
@@ -55,8 +70,6 @@ export function PaymentDialog({
     return () => previouslyFocused?.focus?.();
   }, []);
 
-  // Keyboard: Esc batal (atau transaksi baru saat sukses), Enter konfirmasi,
-  // Tab dijebak di dalam dialog agar fokus tak lari ke konten latar.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
@@ -65,9 +78,9 @@ export function PaymentDialog({
         else if (!busy) onClose();
         return;
       }
-      if (e.key === "Enter" && !result && !busy && enough) {
+      if (e.key === "Enter" && !result && !busy && canConfirm) {
         e.preventDefault();
-        onPay(method, amount);
+        onPay(tenders.filter((t) => t.amount > 0));
         return;
       }
       if (e.key === "Tab") {
@@ -93,7 +106,7 @@ export function PaymentDialog({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [result, busy, enough, method, amount, onPay, onClose, onNewTransaction]);
+  }, [result, busy, canConfirm, tenders, onPay, onClose, onNewTransaction]);
 
   return (
     <div
@@ -110,24 +123,21 @@ export function PaymentDialog({
         aria-label={result ? "Pembayaran berhasil" : "Pembayaran"}
       >
         {result ? (
-          <SuccessView
-            result={result}
-            onNewTransaction={onNewTransaction}
-            onReprint={onReprint}
-          />
+          <SuccessView result={result} onNewTransaction={onNewTransaction} onReprint={onReprint} />
         ) : (
           <PayView
             total={total}
-            method={method}
-            setMethod={setMethod}
-            paid={paid}
-            setPaid={setPaid}
+            tenders={tenders}
+            setTenders={setTenders}
+            remaining={remaining}
             change={change}
-            enough={enough}
+            canConfirm={canConfirm}
+            hasCustomer={hasCustomer}
+            customerName={customerName ?? null}
             busy={busy}
             error={error}
             onClose={onClose}
-            onPay={() => onPay(method, amount)}
+            onPay={() => onPay(tenders.filter((t) => t.amount > 0))}
           />
         )}
       </div>
@@ -137,35 +147,54 @@ export function PaymentDialog({
 
 function PayView({
   total,
-  method,
-  setMethod,
-  paid,
-  setPaid,
+  tenders,
+  setTenders,
+  remaining,
   change,
-  enough,
+  canConfirm,
+  hasCustomer,
+  customerName,
   busy,
   error,
   onClose,
   onPay,
 }: {
   total: number;
-  method: PayMethod;
-  setMethod: (m: PayMethod) => void;
-  paid: number;
-  setPaid: (updater: (p: number) => number) => void;
+  tenders: Tender[];
+  setTenders: React.Dispatch<React.SetStateAction<Tender[]>>;
+  remaining: number;
   change: number;
-  enough: boolean;
+  canConfirm: boolean;
+  hasCustomer: boolean;
+  customerName: string | null;
   busy: boolean;
   error: string | null;
   onClose: () => void;
   onPay: () => void;
 }) {
-  const set = (v: number) => setPaid(() => v);
+  const firstCashIndex = tenders.findIndex((t) => t.method === "CASH");
+
+  const setAmount = (i: number, amount: number) =>
+    setTenders((prev) => prev.map((t, idx) => (idx === i ? { ...t, amount } : t)));
+  const removeTender = (i: number) => setTenders((prev) => prev.filter((_, idx) => idx !== i));
+  const addTender = (method: PayMethod) =>
+    setTenders((prev) => [...prev, { method, amount: remaining }]);
+  const setFirstCash = (v: number) => {
+    if (firstCashIndex >= 0) setAmount(firstCashIndex, v);
+    else setTenders((prev) => [...prev, { method: "CASH", amount: v }]);
+  };
+
+  const cashChips = useMemo(() => QUICK_CASH.filter((d) => d >= total).slice(0, 3), [total]);
 
   return (
     <>
       <header className="flex items-center justify-between border-b border-line px-6 py-4">
-        <h2 className="text-lg font-bold">Pembayaran</h2>
+        <div className="min-w-0">
+          <h2 className="text-lg font-bold">Pembayaran</h2>
+          {customerName && (
+            <p className="truncate text-xs text-ink-muted">Pelanggan: {customerName}</p>
+          )}
+        </div>
         <button
           type="button"
           onClick={onClose}
@@ -183,50 +212,109 @@ function PayView({
           <span className="text-2xl font-bold tabular-nums">{formatRupiah(total)}</span>
         </div>
 
-        {/* Metode pembayaran */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* Daftar pembayaran */}
+        <div className="space-y-2">
+          {tenders.map((t, i) => (
+            <div key={i} className="flex items-center gap-2 rounded-xl border border-line p-2">
+              <span className="w-14 shrink-0 text-center text-xs font-semibold text-ink-muted">
+                {METHOD_LABEL[t.method]}
+              </span>
+              <input
+                value={t.amount === 0 ? "" : String(t.amount)}
+                onChange={(e) =>
+                  setAmount(i, parseInt(e.target.value.replace(/[^\d]/g, ""), 10) || 0)
+                }
+                inputMode="numeric"
+                aria-label={`Nominal ${METHOD_LABEL[t.method]}`}
+                placeholder="0"
+                className="min-w-0 flex-1 rounded-lg border border-line bg-subtle px-3 py-2 text-right text-base font-semibold tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+              />
+              <button
+                type="button"
+                onClick={() => removeTender(i)}
+                aria-label="Hapus pembayaran"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-faint transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+              >
+                <CloseIcon />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {/* Tambah metode pembayaran */}
+        <div className="mt-2 flex flex-wrap gap-2">
           {METHODS.map((m) => (
             <button
               key={m.key}
               type="button"
-              onClick={() => setMethod(m.key)}
-              className={`flex flex-col items-center gap-1.5 rounded-xl border py-3 text-sm font-semibold transition ${
-                method === m.key
-                  ? "border-brand-600 bg-brand-50 text-brand-800 dark:bg-brand-950 dark:text-brand-200"
-                  : "border-line text-ink-muted hover:bg-subtle"
-              }`}
+              onClick={() => addTender(m.key)}
+              className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink-muted transition hover:border-brand-500 hover:text-brand-600"
             >
-              <MethodIcon method={m.key} />
-              {m.label}
+              + {m.label}
             </button>
           ))}
         </div>
 
-        {method === "CASH" ? (
-          <CashPanel paid={paid} change={change} setPaid={setPaid} set={set} total={total} />
-        ) : (
-          <div className="mt-4 rounded-xl border border-dashed border-line bg-app p-5 text-center text-sm text-ink-muted">
-            {method === "QRIS" ? (
-              <>
-                <QrPlaceholder />
-                <p className="mt-3">
-                  Pelanggan memindai QRIS toko Anda, lalu tekan{" "}
-                  <span className="font-semibold text-ink">Konfirmasi</span> setelah
-                  pembayaran masuk.
-                </p>
-                <p className="mt-1 text-xs text-ink-faint">
-                  Gambar hanya ilustrasi, bukan kode bayar.
-                </p>
-              </>
-            ) : (
-              <p>
-                Proses pembayaran pada mesin EDC, lalu tekan{" "}
-                <span className="font-semibold text-ink">Konfirmasi</span> setelah
-                transaksi berhasil.
-              </p>
-            )}
+        {/* Isi cepat tunai */}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setFirstCash(total)}
+            className="rounded-lg bg-brand-100 px-3 py-1.5 text-xs font-semibold text-brand-800 transition hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-200"
+          >
+            Uang pas
+          </button>
+          {cashChips.map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setFirstCash(d)}
+              className="rounded-lg bg-subtle px-3 py-1.5 text-xs font-medium tabular-nums transition hover:bg-line"
+            >
+              {formatRupiah(d)}
+            </button>
+          ))}
+        </div>
+
+        {/* Ringkasan */}
+        <div className="mt-4 space-y-1 rounded-xl bg-app px-4 py-3 tabular-nums">
+          <div className="flex items-baseline justify-between text-sm">
+            <span className="text-ink-muted">Dibayar</span>
+            <span className="font-semibold">{formatRupiah(total - remaining + change)}</span>
           </div>
-        )}
+          {change > 0 && (
+            <div className="flex items-baseline justify-between text-sm">
+              <span className="text-ink-muted">Kembalian</span>
+              <span className="font-semibold text-brand-600 dark:text-brand-400">
+                {formatRupiah(change)}
+              </span>
+            </div>
+          )}
+          {remaining > 0 && (
+            <div className="flex items-baseline justify-between text-sm">
+              <span className="text-ink-muted">Sisa</span>
+              <span
+                className={`font-semibold ${
+                  hasCustomer ? "text-amber-600 dark:text-amber-400" : "text-red-600 dark:text-red-400"
+                }`}
+              >
+                {formatRupiah(remaining)}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {remaining > 0 &&
+          (hasCustomer ? (
+            <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+              Sisa {formatRupiah(remaining)} dicatat sebagai piutang {customerName}.
+            </p>
+          ) : (
+            <p className="mt-2 text-xs text-ink-muted">
+              Kurang {formatRupiah(remaining)}. Tambah pembayaran, atau pilih pelanggan dulu untuk
+              mencatatnya sebagai kasbon.
+            </p>
+          ))}
 
         {error && (
           <p
@@ -242,126 +330,17 @@ function PayView({
         <button
           type="button"
           onClick={onPay}
-          disabled={busy || !enough}
+          disabled={busy || !canConfirm}
           className="flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 py-4 text-lg font-bold text-white shadow-brand transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {busy
             ? "Memproses…"
-            : method === "CASH"
-              ? `Bayar · ${formatRupiah(total)}`
-              : "Konfirmasi Pembayaran"}
+            : remaining > 0 && hasCustomer
+              ? `Bayar · sisa ${formatRupiah(remaining)} piutang`
+              : `Bayar · ${formatRupiah(total)}`}
         </button>
       </footer>
     </>
-  );
-}
-
-function CashPanel({
-  paid,
-  change,
-  setPaid,
-  set,
-  total,
-}: {
-  paid: number;
-  change: number;
-  setPaid: (updater: (p: number) => number) => void;
-  set: (v: number) => void;
-  total: number;
-}) {
-  // Tombol cepat: hanya tampilkan pecahan >= total (agar relevan) + "Uang pas".
-  const chips = useMemo(
-    () => QUICK_CASH.filter((d) => d >= total).slice(0, 3),
-    [total],
-  );
-
-  const pressDigit = (d: string) =>
-    setPaid((p) => Math.min(p * 10 + Number(d), 1_000_000_000));
-  const pressTriple = () => setPaid((p) => Math.min(p * 1000, 1_000_000_000));
-  const backspace = () => setPaid((p) => Math.floor(p / 10));
-
-  return (
-    <div className="mt-4 space-y-3">
-      <div className="rounded-xl bg-app px-4 py-3">
-        <div className="flex items-baseline justify-between">
-          <span className="text-sm text-ink-muted">Uang diterima</span>
-          <span className="text-2xl font-bold tabular-nums">{formatRupiah(paid)}</span>
-        </div>
-        <div className="mt-1 flex items-baseline justify-between">
-          <span className="text-sm text-ink-muted">Kembalian</span>
-          <span
-            className={`text-lg font-bold tabular-nums ${
-              change > 0 ? "text-brand-600 dark:text-brand-400" : ""
-            }`}
-          >
-            {formatRupiah(change)}
-          </span>
-        </div>
-      </div>
-
-      {/* Tombol nominal cepat */}
-      <div className="grid grid-cols-4 gap-2">
-        <button
-          type="button"
-          onClick={() => set(total)}
-          className="rounded-lg bg-brand-100 py-2.5 text-sm font-semibold text-brand-800 transition hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-200"
-        >
-          Uang pas
-        </button>
-        {chips.map((d) => (
-          <button
-            key={d}
-            type="button"
-            onClick={() => set(d)}
-            className="rounded-lg bg-subtle py-2.5 text-sm font-medium tabular-nums transition hover:bg-line"
-          >
-            {formatRupiah(d)}
-          </button>
-        ))}
-      </div>
-
-      {/* Numpad */}
-      <div className="grid grid-cols-3 gap-2">
-        {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-          <NumKey key={d} onClick={() => pressDigit(d)}>
-            {d}
-          </NumKey>
-        ))}
-        <NumKey onClick={pressTriple}>000</NumKey>
-        <NumKey onClick={() => pressDigit("0")}>0</NumKey>
-        <NumKey onClick={backspace} aria-label="Hapus">
-          ⌫
-        </NumKey>
-      </div>
-      <button
-        type="button"
-        onClick={() => set(0)}
-        className="flex min-h-[44px] w-full items-center justify-center rounded-lg py-1.5 text-xs font-medium text-ink-faint transition hover:text-ink"
-      >
-        Reset nominal
-      </button>
-    </div>
-  );
-}
-
-function NumKey({
-  children,
-  onClick,
-  "aria-label": ariaLabel,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  "aria-label"?: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={ariaLabel}
-      className="rounded-xl bg-subtle py-3 text-xl font-semibold tabular-nums transition hover:bg-line active:scale-95"
-    >
-      {children}
-    </button>
   );
 }
 
@@ -380,21 +359,30 @@ function SuccessView({
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-brand-100 text-brand-700 dark:bg-brand-950 dark:text-brand-300">
           <CheckIcon />
         </div>
-        <h2 className="mt-3 text-lg font-bold">Pembayaran Berhasil</h2>
-        {result.method === "CASH" ? (
+        <h2 className="mt-3 text-lg font-bold">
+          {result.outstanding > 0 ? "Transaksi Tersimpan" : "Pembayaran Berhasil"}
+        </h2>
+        {result.change > 0 ? (
           <div className="mt-4 w-full rounded-2xl bg-app py-4">
             <p className="text-sm text-ink-muted">Kembalian</p>
             <p className="mt-1 text-4xl font-extrabold tabular-nums text-brand-600 dark:text-brand-400">
               {formatRupiah(result.change)}
             </p>
           </div>
+        ) : result.outstanding > 0 ? (
+          <div className="mt-4 w-full rounded-2xl bg-amber-50 py-4 dark:bg-amber-950/40">
+            <p className="text-sm text-amber-700 dark:text-amber-300">Piutang</p>
+            <p className="mt-1 text-3xl font-extrabold tabular-nums text-amber-700 dark:text-amber-300">
+              {formatRupiah(result.outstanding)}
+            </p>
+          </div>
         ) : (
           <p className="mt-2 text-sm text-ink-muted">
-            Dibayar {formatRupiah(result.paid)} via {result.method}
+            Dibayar {formatRupiah(result.paid)}
+            {result.payments.length
+              ? ` · ${result.payments.map((p) => METHOD_LABEL[p.method]).join(" + ")}`
+              : ""}
           </p>
-        )}
-        {result.printNote && (
-          <p className="mt-3 text-xs text-ink-faint">{result.printNote}</p>
         )}
       </div>
 
@@ -432,50 +420,12 @@ function SuccessView({
   );
 }
 
-/** Elemen fokusabel di dalam container (untuk jebakan fokus dialog). */
 function focusablesIn(root: HTMLElement): HTMLElement[] {
   return Array.from(
     root.querySelectorAll<HTMLElement>(
       'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
     ),
   ).filter((el) => el.offsetParent !== null);
-}
-
-// ---- Ikon ----
-
-function MethodIcon({ method }: { method: PayMethod }) {
-  if (method === "CASH") {
-    return (
-      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2" y="6" width="20" height="12" rx="2" />
-        <circle cx="12" cy="12" r="2.5" />
-      </svg>
-    );
-  }
-  if (method === "QRIS") {
-    return (
-      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="3" y="3" width="7" height="7" rx="1" />
-        <rect x="14" y="3" width="7" height="7" rx="1" />
-        <rect x="3" y="14" width="7" height="7" rx="1" />
-        <path d="M14 14h3v3M21 14v7M17 21h4" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="2" y="5" width="20" height="14" rx="2" />
-      <path d="M2 10h20" />
-    </svg>
-  );
-}
-
-function QrPlaceholder() {
-  return (
-    <svg viewBox="0 0 24 24" width="72" height="72" className="mx-auto text-ink-faint" fill="currentColor" aria-hidden="true">
-      <path d="M3 3h8v8H3V3Zm2 2v4h4V5H5Zm8-2h8v8h-8V3Zm2 2v4h4V5h-4ZM3 13h8v8H3v-8Zm2 2v4h4v-4H5Zm10-2h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-4 4h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-2 2h2v2h-2v-2Z" />
-    </svg>
-  );
 }
 
 function CloseIcon() {

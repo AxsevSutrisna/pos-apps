@@ -19,6 +19,7 @@ const METHOD_LABEL: Record<PayMethod, string> = {
 export function LaporanPage() {
   const [days, setDays] = useState(7);
   const [report, setReport] = useState<SalesReport | null>(null);
+  const [expenses, setExpenses] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -38,9 +39,15 @@ export function LaporanPage() {
     setLoading(true);
     setLoadError(null);
     getRepo()
-      .then((r) => r.getSalesReport(from, to))
-      .then((rep) => {
-        if (alive) setReport(rep);
+      .then(async (r) => {
+        const [rep, exp] = await Promise.all([
+          r.getSalesReport(from, to),
+          r.expensesTotal(from, to),
+        ]);
+        if (alive) {
+          setReport(rep);
+          setExpenses(exp);
+        }
       })
       .catch((e) => {
         if (alive) setLoadError(e instanceof Error ? e.message : "Gagal memuat data");
@@ -98,6 +105,7 @@ export function LaporanPage() {
         ) : (
           <>
             <StatTiles report={report} />
+            <NetProfitCard gross={report.estProfit} expenses={expenses} />
             <DailyChart daily={report.daily} />
             <div className="grid gap-4 lg:grid-cols-2">
               <TopProducts items={report.topProducts} />
@@ -134,6 +142,42 @@ function StatTiles({ report }: { report: SalesReport }) {
         </div>
       ))}
     </div>
+  );
+}
+
+// ---- Laba bersih = laba kotor - pengeluaran ----
+
+function NetProfitCard({ gross, expenses }: { gross: number; expenses: number }) {
+  const net = gross - expenses;
+  return (
+    <section className="rounded-2xl border border-line bg-card p-5 shadow-card">
+      <h2 className="mb-3 text-base font-bold">Laba bersih</h2>
+      <div className="space-y-1.5 tabular-nums">
+        <div className="flex items-baseline justify-between text-sm">
+          <span className="text-ink-muted">Estimasi laba kotor</span>
+          <span className="font-semibold">{formatRupiah(gross)}</span>
+        </div>
+        <div className="flex items-baseline justify-between text-sm">
+          <span className="text-ink-muted">Pengeluaran</span>
+          <span className="font-semibold text-red-600 dark:text-red-400">
+            -{formatRupiah(expenses)}
+          </span>
+        </div>
+        <div className="flex items-baseline justify-between border-t border-line pt-2">
+          <span className="font-semibold">Laba bersih</span>
+          <span
+            className={`text-xl font-bold ${
+              net >= 0 ? "text-brand-600 dark:text-brand-400" : "text-red-600 dark:text-red-400"
+            }`}
+          >
+            {formatRupiah(net)}
+          </span>
+        </div>
+      </div>
+      <p className="mt-2 text-xs text-ink-faint">
+        Laba kotor dari margin penjualan (sudah dikurangi retur). Pengeluaran dari modul Pengeluaran.
+      </p>
+    </section>
   );
 }
 

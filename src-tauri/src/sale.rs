@@ -22,12 +22,26 @@ pub struct SaleIn {
     number: String,
     at: String,
     cashier_id: Option<String>,
+    status: String,
     subtotal: i64,
     discount: i64,
     tax: i64,
     total: i64,
     paid: i64,
     change: i64,
+    note: Option<String>,
+    ref_sale_id: Option<String>,
+    customer_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceivableIn {
+    id: String,
+    customer_id: String,
+    sale_id: String,
+    amount: i64,
+    created_at: String,
     note: Option<String>,
 }
 
@@ -55,11 +69,37 @@ pub struct MovementIn {
     product_id: String,
     variant_id: String,
     warehouse_id: String,
+    #[serde(rename = "type")]
+    kind: String,
     qty: i64,
     #[serde(rename = "ref")]
     reference: Option<String>,
     at: String,
     user_id: Option<String>,
+}
+
+/// Tulis baris StockMovement memakai tipe yang disertakan payload (SALE/RETURN/…).
+async fn insert_movement(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    m: &MovementIn,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO StockMovement (id, productId, variantId, warehouseId, type, qty, ref, at, userId) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(m.id.clone())
+    .bind(m.product_id.clone())
+    .bind(m.variant_id.clone())
+    .bind(m.warehouse_id.clone())
+    .bind(m.kind.clone())
+    .bind(m.qty)
+    .bind(m.reference.clone())
+    .bind(m.at.clone())
+    .bind(m.user_id.clone())
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -78,6 +118,8 @@ pub struct CreateSalePayload {
     items: Vec<SaleItemIn>,
     movements: Vec<MovementIn>,
     payments: Vec<PaymentIn>,
+    #[serde(default)]
+    receivable: Option<ReceivableIn>,
 }
 
 /// Tulis satu penjualan (Sale + SaleItem + StockMovement + Payment) atomik.
@@ -98,13 +140,14 @@ pub async fn create_sale_tx(
 
     let s = &payload.sale;
     sqlx::query(
-        "INSERT INTO Sale (id, number, at, cashierId, status, subtotal, discount, tax, total, paid, change, note) \
-         VALUES (?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO Sale (id, number, at, cashierId, status, subtotal, discount, tax, total, paid, change, note, refSaleId, customerId) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(s.id.clone())
     .bind(s.number.clone())
     .bind(s.at.clone())
     .bind(s.cashier_id.clone())
+    .bind(s.status.clone())
     .bind(s.subtotal)
     .bind(s.discount)
     .bind(s.tax)
@@ -112,6 +155,8 @@ pub async fn create_sale_tx(
     .bind(s.paid)
     .bind(s.change)
     .bind(s.note.clone())
+    .bind(s.ref_sale_id.clone())
+    .bind(s.customer_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -139,21 +184,7 @@ pub async fn create_sale_tx(
     }
 
     for m in &payload.movements {
-        sqlx::query(
-            "INSERT INTO StockMovement (id, productId, variantId, warehouseId, type, qty, ref, at, userId) \
-             VALUES (?, ?, ?, ?, 'SALE', ?, ?, ?, ?)",
-        )
-        .bind(m.id.clone())
-        .bind(m.product_id.clone())
-        .bind(m.variant_id.clone())
-        .bind(m.warehouse_id.clone())
-        .bind(m.qty)
-        .bind(m.reference.clone())
-        .bind(m.at.clone())
-        .bind(m.user_id.clone())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+        insert_movement(&mut tx, m).await?;
     }
 
     for p in &payload.payments {
@@ -166,6 +197,65 @@ pub async fn create_sale_tx(
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+    }
+
+    // Piutang (kasbon) bila penjualan kredit — atomik bersama penjualannya.
+    if let Some(r) = &payload.receivable {
+        sqlx::query(
+            "INSERT INTO Receivable (id, customerId, saleId, amount, paidAmount, status, createdAt, note) \
+             VALUES (?, ?, ?, ?, 0, 'OPEN', ?, ?)",
+        )
+        .bind(r.id.clone())
+        .bind(r.customer_id.clone())
+        .bind(r.sale_id.clone())
+        .bind(r.amount)
+        .bind(r.created_at.clone())
+        .bind(r.note.clone())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoidSalePayload {
+    sale_id: String,
+    note: Option<String>,
+    movements: Vec<MovementIn>,
+}
+
+/// Batalkan (VOID) satu penjualan COMPLETED secara atomik: ubah status menjadi
+/// VOID lalu tulis mutasi stok pengembalian (stok masuk kembali). Hanya transaksi
+/// berstatus COMPLETED yang bisa divoid — bila bukan, tak ada yang berubah.
+#[tauri::command]
+pub async fn void_sale_tx(
+    db_instances: tauri::State<'_, DbInstances>,
+    payload: VoidSalePayload,
+) -> Result<(), String> {
+    let instances = db_instances.0.read().await;
+    let pool = match instances.get(DB_KEY) {
+        Some(DbPool::Sqlite(pool)) => pool,
+        _ => return Err("Database SQLite belum dimuat".into()),
+    };
+
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+    let res = sqlx::query("UPDATE Sale SET status = 'VOID', note = ? WHERE id = ? AND status = 'COMPLETED'")
+        .bind(payload.note.clone())
+        .bind(payload.sale_id.clone())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.rows_affected() == 0 {
+        return Err("Transaksi tidak dapat divoid (mungkin sudah void atau diretur)".into());
+    }
+
+    for m in &payload.movements {
+        insert_movement(&mut tx, m).await?;
     }
 
     tx.commit().await.map_err(|e| e.to_string())?;

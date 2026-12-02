@@ -9,11 +9,16 @@ import { AppLayout } from "@/app/AppLayout";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { Dashboard } from "@/features/home/Dashboard";
 import { KasirPage } from "@/features/pos/KasirPage";
+import { RiwayatPage } from "@/features/riwayat/RiwayatPage";
+import { ShiftPage } from "@/features/shift/ShiftPage";
+import { PelangganPage } from "@/features/pelanggan/PelangganPage";
+import { PengeluaranPage } from "@/features/pengeluaran/PengeluaranPage";
 import { ProdukPage } from "@/features/produk/ProdukPage";
 import { StokPage } from "@/features/stok/StokPage";
 import { ReorderPage } from "@/features/reorder/ReorderPage";
 import { OpnamePage } from "@/features/opname/OpnamePage";
 import { SusutPage } from "@/features/susut/SusutPage";
+import { KadaluwarsaPage } from "@/features/kadaluwarsa/KadaluwarsaPage";
 import { TransferPage } from "@/features/transfer/TransferPage";
 import { PembelianPage } from "@/features/pembelian/PembelianPage";
 import { PengaturanPage } from "@/features/pengaturan/PengaturanPage";
@@ -40,6 +45,22 @@ const router = createHashRouter([
         element: (
           <Protected permission="pos.use">
             <KasirPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/riwayat",
+        element: (
+          <Protected permission="pos.use">
+            <RiwayatPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/shift",
+        element: (
+          <Protected permission="pos.use">
+            <ShiftPage />
           </Protected>
         ),
       },
@@ -92,6 +113,14 @@ const router = createHashRouter([
         ),
       },
       {
+        path: "/kadaluwarsa",
+        element: (
+          <Protected permission="produk.view">
+            <KadaluwarsaPage />
+          </Protected>
+        ),
+      },
+      {
         path: "/pembelian",
         element: (
           <Protected permission="pembelian.manage">
@@ -104,6 +133,22 @@ const router = createHashRouter([
         element: (
           <Protected permission="laporan.view">
             <LaporanPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/pelanggan",
+        element: (
+          <Protected permission="pos.use">
+            <PelangganPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/pengeluaran",
+        element: (
+          <Protected permission="laporan.view">
+            <PengeluaranPage />
           </Protected>
         ),
       },

@@ -26,6 +26,8 @@ type NavNode = ({ kind: "item" } & NavLeafItem) | ({ kind: "group" } & NavGroup)
 const NAV: NavNode[] = [
   { kind: "item", to: "/", label: "Beranda", Icon: HomeIcon, end: true },
   { kind: "item", to: "/kasir", label: "Kasir / POS", Icon: CartIcon, permission: "pos.use" },
+  { kind: "item", to: "/riwayat", label: "Riwayat Transaksi", Icon: HistoryIcon, permission: "pos.use" },
+  { kind: "item", to: "/shift", label: "Shift / Kas", Icon: DrawerIcon, permission: "pos.use" },
   {
     kind: "group",
     id: "inventori",
@@ -38,7 +40,18 @@ const NAV: NavNode[] = [
       { to: "/opname", label: "Stok Opname", Icon: ClipboardIcon, permission: "produk.manage" },
       { to: "/transfer", label: "Transfer Gudang", Icon: SwapIcon, permission: "produk.manage" },
       { to: "/susut", label: "Penyesuaian & Susut", Icon: TrendingDownIcon, permission: "produk.manage" },
+      { to: "/kadaluwarsa", label: "Kedaluwarsa", Icon: CalendarIcon, permission: "produk.view" },
       { to: "/pembelian", label: "Pembelian", Icon: TruckIcon, permission: "pembelian.manage" },
+    ],
+  },
+  {
+    kind: "group",
+    id: "keuangan",
+    label: "Keuangan",
+    Icon: WalletIcon,
+    children: [
+      { to: "/pelanggan", label: "Pelanggan", Icon: UserIcon, permission: "pos.use" },
+      { to: "/pengeluaran", label: "Pengeluaran", Icon: WalletIcon, permission: "laporan.view" },
     ],
   },
   { kind: "item", to: "/laporan", label: "Laporan", Icon: ChartIcon, permission: "laporan.view" },
@@ -522,6 +535,51 @@ function TrendingDownIcon({ className }: { className?: string }) {
     <IconBase className={className}>
       <path d="m3 7 7 7 4-4 7 7" />
       <path d="M21 17v-5h-5" />
+    </IconBase>
+  );
+}
+function CalendarIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <rect x="3" y="4" width="18" height="17" rx="2" />
+      <path d="M3 9h18M8 2v4M16 2v4" />
+      <path d="m9 15 2 2 4-4" />
+    </IconBase>
+  );
+}
+function WalletIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M3 7a2 2 0 0 1 2-2h14v4" />
+      <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6H6a3 3 0 0 1-3-3Z" />
+      <path d="M17 13h.01" />
+    </IconBase>
+  );
+}
+function UserIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" />
+    </IconBase>
+  );
+}
+function DrawerIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M3 10h18" />
+      <path d="M5 10 7 4h10l2 6" />
+      <path d="M4 10v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+      <path d="M10 14h4" />
+    </IconBase>
+  );
+}
+function HistoryIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M3 3v5h5" />
+      <path d="M3.05 13a9 9 0 1 0 2.13-5.66L3 8" />
+      <path d="M12 7v5l3 2" />
     </IconBase>
   );
 }

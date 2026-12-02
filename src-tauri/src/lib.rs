@@ -1,3 +1,5 @@
+mod backup;
+mod export;
 mod opname;
 mod printer;
 mod purchase;
@@ -94,9 +96,40 @@ pub fn run() {
             sql: include_str!("../migrations/0014_movement_reason.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 15,
+            description: "sale_hold_return",
+            sql: include_str!("../migrations/0015_sale_hold_return.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 16,
+            description: "cash_session",
+            sql: include_str!("../migrations/0016_cash_session.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 17,
+            description: "customer_credit_expense",
+            sql: include_str!("../migrations/0017_customer_credit_expense.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 18,
+            description: "price_qtybreak",
+            sql: include_str!("../migrations/0018_price_qtybreak.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 19,
+            description: "stock_batch",
+            sql: include_str!("../migrations/0019_stock_batch.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:pos.db", migrations)
@@ -115,11 +148,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             printer::print_receipt,
             sale::create_sale_tx,
+            sale::void_sale_tx,
             purchase::create_purchase_tx,
             purchase::create_purchase_order_tx,
             purchase::create_purchase_return_tx,
             opname::post_opname_tx,
-            transfer::create_transfer_tx
+            transfer::create_transfer_tx,
+            export::write_text_file,
+            backup::backup_database,
+            backup::restore_database
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -6,9 +6,20 @@ import type { CartLine } from "@/domain/cart";
 import type {
   AdjustmentRow,
   Barcode,
+  CashMovementType,
+  CashSession,
+  CashSessionSummary,
   Category,
+  Customer,
   CustomerGroup,
+  CustomerRow,
+  ExpenseRow,
+  HeldSaleRow,
   PayMethod,
+  ReceivablePaymentRow,
+  ReceivableRow,
+  ReceivableStatus,
+  StockBatchRow,
   Permission,
   PrinterConfig,
   PrintPrefs,
@@ -19,6 +30,8 @@ import type {
   ReceiptConfig,
   Role,
   Sale,
+  SaleDetail,
+  SaleListRow,
   SalesReport,
   StockLedgerRow,
   StockOpnameRow,
@@ -149,6 +162,92 @@ export interface CreateSaleInput {
   payments: PaymentInput[];
   cashierId?: string;
   note?: string;
+  customerId?: string | null; // bila diisi & pembayaran < total → sisanya jadi piutang
+}
+
+/** Tahan keranjang (open bill) — disimpan utuh untuk dipanggil lagi nanti. */
+export interface HoldSaleInput {
+  label?: string | null; // nama pelanggan/meja (opsional)
+  groupId: string; // tingkat harga aktif saat ditahan
+  note?: string | null;
+  cashierId?: string | null;
+  items: CartLine[];
+}
+
+/** Data keranjang yang dikembalikan saat memanggil transaksi tertahan. */
+export interface HeldSaleData {
+  groupId: string;
+  note: string | null;
+  lines: CartLine[];
+}
+
+/** Satu baris retur penjualan (sebagian item dari nota asal). */
+export interface SaleReturnLineInput {
+  saleItemId: string; // id SaleItem pada nota asal
+  qty: number; // qty yang diretur (> 0, dalam satuan terjual)
+}
+
+export interface CreateSaleReturnInput {
+  originalSaleId: string;
+  items: SaleReturnLineInput[];
+  method: PayMethod; // metode pengembalian dana
+  reason?: string;
+  cashierId?: string | null;
+}
+
+// --- Shift / sesi kas ---
+export interface OpenCashSessionInput {
+  openingFloat: number;
+  userId?: string | null;
+  note?: string | null;
+}
+export interface AddCashMovementInput {
+  type: CashMovementType;
+  amount: number;
+  note?: string | null;
+  userId?: string | null;
+}
+export interface CloseCashSessionInput {
+  countedCash: number;
+  note?: string | null;
+  userId?: string | null;
+}
+
+// --- Pelanggan / piutang / pengeluaran ---
+export interface NewCustomerInput {
+  name: string;
+  phone?: string | null;
+  address?: string | null;
+  note?: string | null;
+}
+export interface UpdateCustomerInput {
+  id: string;
+  name?: string;
+  phone?: string | null;
+  address?: string | null;
+  note?: string | null;
+  isActive?: boolean;
+}
+export interface PayReceivableInput {
+  receivableId: string;
+  amount: number;
+  method: PayMethod;
+  userId?: string | null;
+  note?: string | null;
+}
+export interface NewExpenseInput {
+  amount: number;
+  category?: string | null;
+  note?: string | null;
+  at?: string;
+  userId?: string | null;
+}
+export interface NewBatchInput {
+  variantId: string;
+  batchNo?: string | null;
+  expiryDate?: string | null; // YYYY-MM-DD
+  qty: number;
+  note?: string | null;
 }
 
 export interface SaleWithItems extends Sale {
@@ -230,9 +329,50 @@ export interface Repo {
   createCustomerGroup(name: string): Promise<string>;
   setVariantPrices(
     variantId: string,
-    prices: { groupId: string; unitName: string; price: number }[],
+    prices: { groupId: string; unitName: string; minQty: number; price: number }[],
   ): Promise<void>;
   createSale(input: CreateSaleInput): Promise<SaleWithItems>;
+  // --- Tahan transaksi (open bill) ---
+  holdSale(input: HoldSaleInput): Promise<string>;
+  listHeldSales(): Promise<HeldSaleRow[]>;
+  getHeldSale(id: string): Promise<HeldSaleData | null>;
+  deleteHeldSale(id: string): Promise<void>;
+  // --- Riwayat & koreksi penjualan (void / retur) ---
+  listSales(opts?: { fromISO?: string; toISO?: string; limit?: number; customerId?: string }): Promise<SaleListRow[]>;
+  getSaleDetail(id: string): Promise<SaleDetail | null>;
+  /** Batalkan transaksi COMPLETED: status→VOID + stok dikembalikan. */
+  voidSale(id: string, reason?: string): Promise<void>;
+  /** Retur sebagian item: catat nota RETURNED (nilai negatif) + stok kembali. */
+  createSaleReturn(input: CreateSaleReturnInput): Promise<{ id: string; number: string; total: number }>;
+  // --- Shift / sesi kas ---
+  openCashSession(input: OpenCashSessionInput): Promise<string>;
+  /** Sesi kas yang sedang OPEN (dengan rekap langsung), atau null bila tak ada. */
+  getActiveCashSession(): Promise<CashSessionSummary | null>;
+  addCashMovement(input: AddCashMovementInput): Promise<void>;
+  closeCashSession(input: CloseCashSessionInput): Promise<void>;
+  listCashSessions(limit?: number): Promise<CashSession[]>;
+  getCashSessionSummary(id: string): Promise<CashSessionSummary | null>;
+  // --- Pelanggan (CRM) ---
+  listCustomers(query?: string): Promise<CustomerRow[]>;
+  createCustomer(input: NewCustomerInput): Promise<string>;
+  updateCustomer(input: UpdateCustomerInput): Promise<void>;
+  getCustomer(id: string): Promise<Customer | null>;
+  // --- Piutang (kasbon) ---
+  listReceivables(opts?: { customerId?: string; status?: ReceivableStatus }): Promise<ReceivableRow[]>;
+  listReceivablePayments(receivableId: string): Promise<ReceivablePaymentRow[]>;
+  payReceivable(input: PayReceivableInput): Promise<void>;
+  // --- Pengeluaran operasional ---
+  listExpenses(opts?: { fromISO?: string; toISO?: string; limit?: number }): Promise<ExpenseRow[]>;
+  createExpense(input: NewExpenseInput): Promise<string>;
+  deleteExpense(id: string): Promise<void>;
+  expensesTotal(fromISO: string, toISO: string): Promise<number>;
+  // --- Batch & kedaluwarsa ---
+  addStockBatch(input: NewBatchInput): Promise<string>;
+  listBatches(opts?: { variantId?: string; limit?: number }): Promise<StockBatchRow[]>;
+  deleteBatch(id: string): Promise<void>;
+  // --- Cadangan & pulihkan database (desktop) ---
+  backupDatabase(dest: string): Promise<void>;
+  restoreDatabase(src: string): Promise<void>;
   // --- Pembelian (P2) ---
   listSuppliers(): Promise<Supplier[]>;
   createSupplier(input: { name: string; phone?: string; address?: string }): Promise<string>;

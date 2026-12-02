@@ -89,11 +89,25 @@ export interface CustomerGroup {
   isActive: boolean;
 }
 
-/** Override harga jual untuk kombinasi (varian, grup, satuan). */
+/** Override harga jual untuk kombinasi (varian, grup, satuan, min. qty). */
 export interface VariantPriceOverride {
   groupId: string;
   unitName: string;
+  minQty: number; // harga berlaku bila qty >= minQty (1 = harga dasar/eceran)
   price: number;
+}
+
+/** Baris batch stok dengan tanggal kedaluwarsa (laporan kedaluwarsa). */
+export interface StockBatchRow {
+  id: string;
+  variantId: string;
+  productName: string;
+  variantName: string;
+  batchNo: string | null;
+  expiryDate: string | null; // YYYY-MM-DD
+  qty: number;
+  note: string | null;
+  createdAt: string;
 }
 
 export interface Barcode {
@@ -212,6 +226,159 @@ export interface Sale {
   paid: number;
   change: number;
   note: string | null;
+}
+
+/** Ringkasan satu keranjang yang ditahan (daftar "Transaksi Tertahan"). */
+export interface HeldSaleRow {
+  id: string;
+  label: string | null;
+  at: string;
+  itemCount: number;
+  total: number;
+}
+
+/** Baris ringkas untuk daftar Riwayat Transaksi. */
+export interface SaleListRow {
+  id: string;
+  number: string;
+  at: string;
+  cashierName: string | null;
+  status: SaleStatus;
+  total: number;
+  refSaleId: string | null;
+}
+
+/** Satu item dalam detail transaksi (dengan qty yang sudah diretur sebelumnya). */
+export interface SaleDetailItem {
+  id: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  qty: number; // satuan terjual (negatif pada nota retur)
+  price: number;
+  cost: number;
+  unitName: string;
+  unitFactor: number;
+  discount: number;
+  lineTotal: number;
+  returnedQty: number; // sudah diretur sebelumnya (satuan terjual, ≥ 0)
+}
+
+/** Detail lengkap satu transaksi untuk panel Riwayat (+ void/retur). */
+export interface SaleDetail {
+  id: string;
+  number: string;
+  at: string;
+  cashierId: string | null;
+  cashierName: string | null;
+  customerName: string | null;
+  status: SaleStatus;
+  subtotal: number;
+  discount: number;
+  tax: number;
+  total: number;
+  paid: number;
+  change: number;
+  note: string | null;
+  refSaleId: string | null;
+  refNumber: string | null; // nomor nota asal (untuk nota retur)
+  items: SaleDetailItem[];
+  payments: { method: PayMethod; amount: number }[];
+}
+
+// ---- Shift / sesi kas ----
+
+export type CashSessionStatus = "OPEN" | "CLOSED";
+export type CashMovementType = "CASH_IN" | "CASH_OUT";
+
+export interface CashSession {
+  id: string;
+  openedAt: string;
+  openedByName: string | null;
+  openingFloat: number; // kas awal
+  closedAt: string | null;
+  closedByName: string | null;
+  countedCash: number | null; // uang fisik saat tutup
+  expectedCash: number | null; // perkiraan laci saat tutup (snapshot)
+  status: CashSessionStatus;
+  note: string | null;
+}
+
+export interface CashMovementRow {
+  id: string;
+  at: string;
+  type: CashMovementType;
+  amount: number;
+  note: string | null;
+  userName: string | null;
+}
+
+// ---- Pelanggan / CRM ----
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  note: string | null;
+  isActive: boolean;
+}
+
+/** Baris daftar pelanggan dengan ringkasan piutang & total belanja. */
+export interface CustomerRow extends Customer {
+  outstanding: number; // total piutang berjalan (status OPEN)
+  totalSpent: number; // total belanja (penjualan COMPLETED + RETURNED)
+}
+
+// ---- Piutang (kasbon) ----
+
+export type ReceivableStatus = "OPEN" | "PAID";
+
+export interface ReceivableRow {
+  id: string;
+  customerId: string;
+  customerName: string | null;
+  saleId: string | null;
+  saleNumber: string | null;
+  amount: number;
+  paidAmount: number;
+  remaining: number;
+  status: ReceivableStatus;
+  createdAt: string;
+  note: string | null;
+}
+
+export interface ReceivablePaymentRow {
+  id: string;
+  at: string;
+  amount: number;
+  method: PayMethod;
+  userName: string | null;
+  note: string | null;
+}
+
+// ---- Pengeluaran ----
+
+export interface ExpenseRow {
+  id: string;
+  at: string;
+  category: string | null;
+  amount: number;
+  note: string | null;
+  userName: string | null;
+}
+
+/** Rekap satu sesi kas (dihitung langsung; expected live untuk sesi OPEN). */
+export interface CashSessionSummary {
+  session: CashSession;
+  cashSales: number; // pembayaran tunai neto (retur tunai mengurangi)
+  cashIn: number;
+  cashOut: number;
+  expectedCash: number; // openingFloat + cashSales + cashIn - cashOut
+  variance: number | null; // countedCash - expectedCash (null bila belum tutup)
+  salesCount: number; // transaksi COMPLETED dalam rentang sesi
+  byMethod: { method: PayMethod; amount: number; count: number }[];
+  movements: CashMovementRow[];
 }
 
 /** Satu varian siap-jual dengan stok terhitung (POS & daftar varian). */
