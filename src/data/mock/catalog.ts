@@ -71,6 +71,7 @@ export function createMockCatalogRepo({
         categoryId = cat.id;
       }
 
+      const taxRate = Math.min(1, Math.max(0, Number(input.taxRate) || 0));
       const product: Product = {
         id: uid(),
         name,
@@ -79,7 +80,7 @@ export function createMockCatalogRepo({
         unit: input.unit?.trim() || "pcs",
         costPrice: Math.round(input.costPrice),
         sellPrice: Math.round(input.sellPrice),
-        taxRate: 0,
+        taxRate,
         isActive: true,
       };
       db.products.push(product);
@@ -101,7 +102,7 @@ export function createMockCatalogRepo({
         sku,
         costPrice: product.costPrice,
         sellPrice: product.sellPrice,
-        taxRate: 0,
+        taxRate,
         isActive: true,
         minStock: Math.max(0, Math.round(input.minStock ?? 5)),
         isArchived: false,
@@ -184,7 +185,7 @@ export function createMockCatalogRepo({
         unit: baseUnit,
         costPrice: Math.round(first.costPrice),
         sellPrice: Math.round(first.sellPrice),
-        taxRate: 0,
+        taxRate: Math.min(1, Math.max(0, Number(first.taxRate) || 0)),
         isActive: true,
       };
       db.products.push(product);
@@ -205,7 +206,7 @@ export function createMockCatalogRepo({
           sku: s.sku?.trim() || null,
           costPrice: Math.round(s.costPrice),
           sellPrice: Math.round(s.sellPrice),
-          taxRate: 0,
+          taxRate: Math.min(1, Math.max(0, Number(s.taxRate) || 0)),
           isActive: true,
           minStock: Math.max(0, Math.round(s.minStock ?? 5)),
           isArchived: false,
@@ -347,7 +348,7 @@ export function createMockCatalogRepo({
         sku,
         costPrice: Math.round(input.costPrice),
         sellPrice: Math.round(input.sellPrice),
-        taxRate: 0,
+        taxRate: Math.min(1, Math.max(0, Number(input.taxRate) || 0)),
         isActive: true,
         minStock: Math.max(0, Math.round(input.minStock ?? 5)),
         isArchived: false,
@@ -378,6 +379,8 @@ export function createMockCatalogRepo({
       if (input.name !== undefined && input.name.trim()) v.name = input.name.trim();
       if (input.costPrice !== undefined) v.costPrice = Math.round(Math.max(0, input.costPrice));
       if (input.sellPrice !== undefined) v.sellPrice = Math.round(Math.max(0, input.sellPrice));
+      if (input.taxRate !== undefined)
+        v.taxRate = Math.min(1, Math.max(0, Number(input.taxRate) || 0));
       if (input.isActive !== undefined) v.isActive = input.isActive;
       if (input.minStock !== undefined) v.minStock = Math.max(0, Math.round(input.minStock));
       if (input.sku !== undefined) {

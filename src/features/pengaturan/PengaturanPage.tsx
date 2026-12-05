@@ -3,19 +3,28 @@ import { getRepo, isTauri } from "@/data/repo";
 import { printReceipt, printReceiptSystem } from "@/services/printing";
 import { backupDatabase, restoreDatabase } from "@/services/backup";
 import { formatReceiptText } from "@/domain/receipt";
-import type { PrinterConfig, PrintMethod, PrintPrefs, StoreInfo } from "@/domain/types";
+import type {
+  PrinterConfig,
+  PrintMethod,
+  PrintPrefs,
+  ShiftPrefs,
+  StoreInfo,
+  TaxPrefs,
+} from "@/domain/types";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { Field, Input, ErrorState } from "@/components";
 
 export function PengaturanPage() {
   const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const repo = await getRepo();
-    const [store, printer, printPrefs] = await Promise.all([
+    const [store, printer, printPrefs, taxPrefs, shiftPrefs] = await Promise.all([
       repo.getStore(),
       repo.getPrinterConfig(),
       repo.getPrintPrefs(),
+      repo.getTaxPrefs(),
+      repo.getShiftPrefs(),
     ]);
-    return { store, printer, printPrefs };
+    return { store, printer, printPrefs, taxPrefs, shiftPrefs };
   });
 
   return (
@@ -35,6 +44,8 @@ export function PengaturanPage() {
             initialStore={data.store}
             initialPrinter={data.printer}
             initialPrefs={data.printPrefs}
+            initialTaxPrefs={data.taxPrefs}
+            initialShiftPrefs={data.shiftPrefs}
           />
         )}
         <BackupCard />
@@ -47,10 +58,14 @@ function SettingsForm({
   initialStore,
   initialPrinter,
   initialPrefs,
+  initialTaxPrefs,
+  initialShiftPrefs,
 }: {
   initialStore: StoreInfo;
   initialPrinter: PrinterConfig | null;
   initialPrefs: PrintPrefs;
+  initialTaxPrefs: TaxPrefs;
+  initialShiftPrefs: ShiftPrefs;
 }) {
   const [store, setStore] = useState<StoreInfo>(initialStore);
   const [printer, setPrinter] = useState<PrinterConfig>(
@@ -59,6 +74,10 @@ function SettingsForm({
   const [method, setMethod] = useState<PrintMethod>(initialPrefs.method);
   const [autoPrint, setAutoPrint] = useState(initialPrefs.autoPrint);
   const [copies, setCopies] = useState(initialPrefs.copies);
+  const [taxEnabled, setTaxEnabled] = useState(initialTaxPrefs.enabled);
+  const [taxRatePct, setTaxRatePct] = useState(String(initialTaxPrefs.defaultRatePct));
+  const [taxLabel, setTaxLabel] = useState(initialTaxPrefs.label);
+  const [requireOpenShift, setRequireOpenShift] = useState(initialShiftPrefs.requireOpenShift);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -78,9 +97,17 @@ function SettingsForm({
     setSaving(true);
     try {
       const repo = await getRepo();
-      await repo.setStore(store);
-      await repo.setPrinterConfig(printer.host.trim() ? printer : null);
-      await repo.setPrintPrefs({ method, autoPrint, copies });
+      await Promise.all([
+        repo.setStore(store),
+        repo.setPrinterConfig(printer.host.trim() ? printer : null),
+        repo.setPrintPrefs({ method, autoPrint, copies }),
+        repo.setTaxPrefs({
+          enabled: taxEnabled,
+          defaultRatePct: Number(taxRatePct) || 0,
+          label: taxLabel.trim() || "PPN",
+        }),
+        repo.setShiftPrefs({ requireOpenShift }),
+      ]);
       setNotice("Pengaturan tersimpan.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal menyimpan pengaturan");
@@ -261,6 +288,51 @@ function SettingsForm({
             Uji cetak
           </button>
         )}
+      </Card>
+
+      {/* Pajak / PPN */}
+      <Card title="Pajak / PPN" desc="Tarif pajak default saat menambah produk baru.">
+        <label className="flex cursor-pointer items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={taxEnabled}
+            onChange={(e) => setTaxEnabled(e.target.checked)}
+            className="h-4 w-4 accent-brand-600"
+          />
+          Aktifkan pajak default pada produk baru
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Tarif default (%)">
+            <Input
+              value={taxRatePct}
+              onChange={(v) => setTaxRatePct(v.replace(/[^\d.]/g, ""))}
+              inputMode="decimal"
+              placeholder="11"
+            />
+          </Field>
+          <Field label="Label pajak">
+            <Input value={taxLabel} onChange={setTaxLabel} placeholder="PPN" />
+          </Field>
+        </div>
+        <p className="text-xs text-ink-faint">
+          Pajak dihitung eksklusif di atas harga jual per item sesuai tarif masing-masing varian.
+        </p>
+      </Card>
+
+      {/* Shift kasir */}
+      <Card title="Operasional Kasir" desc="Kontrol sesi kas sebelum melakukan penjualan.">
+        <label className="flex cursor-pointer items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={requireOpenShift}
+            onChange={(e) => setRequireOpenShift(e.target.checked)}
+            className="h-4 w-4 accent-brand-600"
+          />
+          Wajib buka shift sebelum transaksi di Kasir
+        </label>
+        <p className="text-xs text-ink-faint">
+          Bila aktif, kasir harus membuka sesi kas di menu Shift / Kas sebelum dapat menekan Bayar.
+        </p>
       </Card>
       </div>
 

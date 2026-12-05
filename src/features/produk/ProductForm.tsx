@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getRepo, type NewVariantSpec } from "@/data/repo";
 import type { Category } from "@/domain/types";
 import { formatRupiah } from "@/domain/format";
@@ -18,6 +18,7 @@ type VariantDraft = {
   barcode: string;
   costPrice: string;
   sellPrice: string;
+  taxPct: string;
   openingStock: string;
   minStock: string;
 };
@@ -57,8 +58,27 @@ export function ProductForm({
   const [barcode, setBarcode] = useState("");
   const [costPrice, setCostPrice] = useState("");
   const [sellPrice, setSellPrice] = useState("");
+  const [taxPct, setTaxPct] = useState("");
+  const [taxTouched, setTaxTouched] = useState(false);
   const [openingStock, setOpeningStock] = useState("");
   const [minStock, setMinStock] = useState("5");
+
+  useEffect(() => {
+    let alive = true;
+    getRepo()
+      .then((r) => r.getTaxPrefs())
+      .then((tp) => {
+        if (alive && !taxTouched && tp.enabled && tp.defaultRatePct > 0) {
+          setTaxPct(String(tp.defaultRatePct));
+        }
+      })
+      .catch(() => {
+        /* abaikan */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [taxTouched]);
 
   // Varian
   const [hasVariants, setHasVariants] = useState(false);
@@ -114,6 +134,7 @@ export function ProductForm({
         barcode: "",
         costPrice,
         sellPrice,
+        taxPct,
         openingStock: "0",
         minStock: minStock || "5",
       })),
@@ -145,6 +166,7 @@ export function ProductForm({
         barcode: v.barcode.trim() || undefined,
         costPrice: Number(v.costPrice) || 0,
         sellPrice: Number(v.sellPrice) || 0,
+        taxRate: Math.min(1, Math.max(0, (Number(v.taxPct) || 0) / 100)),
         openingStock: Number(v.openingStock) || 0,
         minStock: v.minStock.trim() === "" ? undefined : Number(v.minStock) || 0,
       }));
@@ -156,6 +178,7 @@ export function ProductForm({
           barcode: barcode.trim() || undefined,
           costPrice: Number(costPrice) || 0,
           sellPrice: Number(sellPrice) || 0,
+          taxRate: Math.min(1, Math.max(0, (Number(taxPct) || 0) / 100)),
           openingStock: Number(openingStock) || 0,
           minStock: minStock.trim() === "" ? undefined : Number(minStock) || 0,
         },
@@ -272,7 +295,7 @@ export function ProductForm({
               <Input value={sellPrice} onChange={setSellPrice} inputMode="numeric" required={!hasVariants} />
             </Field>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             {!hasVariants && (
               <Field label="Stok awal">
                 <Input value={openingStock} onChange={setOpeningStock} inputMode="numeric" />
@@ -280,6 +303,17 @@ export function ProductForm({
             )}
             <Field label="Stok minimum (peringatan)">
               <Input value={minStock} onChange={setMinStock} inputMode="numeric" />
+            </Field>
+            <Field label="Pajak (%)">
+              <Input
+                value={taxPct}
+                onChange={(v) => {
+                  setTaxTouched(true);
+                  setTaxPct(v.replace(/[^\d.]/g, ""));
+                }}
+                inputMode="decimal"
+                placeholder="0"
+              />
             </Field>
           </div>
         </Section>
@@ -356,6 +390,7 @@ export function ProductForm({
                         <th className="px-3 py-2.5 font-semibold">Barcode</th>
                         <th className="px-3 py-2.5 text-right font-semibold">Beli</th>
                         <th className="px-3 py-2.5 text-right font-semibold">Jual</th>
+                        <th className="px-3 py-2.5 text-right font-semibold">Pajak %</th>
                         <th className="px-3 py-2.5 text-right font-semibold">Stok</th>
                         <th className="px-3 py-2.5 text-right font-semibold">Min</th>
                         <th className="px-3 py-2.5"></th>
@@ -382,6 +417,9 @@ export function ProductForm({
                           </td>
                           <td className="px-3 py-1.5 text-right">
                             <MiniInput value={v.sellPrice} onChange={(x) => patchVariant(v.key, { sellPrice: x })} w="w-24" right />
+                          </td>
+                          <td className="px-3 py-1.5 text-right">
+                            <MiniInput value={v.taxPct} onChange={(x) => patchVariant(v.key, { taxPct: x.replace(/[^\d.]/g, "") })} w="w-16" right />
                           </td>
                           <td className="px-3 py-1.5 text-right">
                             <MiniInput value={v.openingStock} onChange={(x) => patchVariant(v.key, { openingStock: x })} w="w-16" right />

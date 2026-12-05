@@ -2,12 +2,20 @@ import { useEffect, useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAuth } from "@/app/auth";
 import { formatRupiah } from "@/domain/format";
+import { formatZReportText, type ZReportData } from "@/domain/receipt";
+import { printReceiptSystem, printZReportWithPrefs } from "@/services/printing";
 import { ErrorState, Field, Input, Modal, ModalFooter } from "@/components";
-import type {
-  CashMovementType,
-  CashSession,
-  CashSessionSummary,
-  PayMethod,
+import {
+  DEFAULT_PRINT_PREFS,
+  DEFAULT_RECEIPT_CONFIG,
+  type CashMovementType,
+  type CashSession,
+  type CashSessionSummary,
+  type PayMethod,
+  type PrinterConfig,
+  type PrintPrefs,
+  type ReceiptConfig,
+  type StoreInfo,
 } from "@/domain/types";
 
 const METHOD_LABEL: Record<PayMethod, string> = {
@@ -37,6 +45,7 @@ export function ShiftPage() {
   const [moveType, setMoveType] = useState<CashMovementType | null>(null);
   const [closeShift, setCloseShift] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [detailJustClosed, setDetailJustClosed] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -157,7 +166,10 @@ export function ShiftPage() {
                       return (
                         <tr
                           key={s.id}
-                          onClick={() => setDetailId(s.id)}
+                          onClick={() => {
+                            setDetailJustClosed(false);
+                            setDetailId(s.id);
+                          }}
                           className="cursor-pointer transition hover:bg-subtle"
                         >
                           <td className="px-4 py-2.5 tabular-nums">{fmtDateTime(s.openedAt)}</td>
@@ -211,12 +223,24 @@ export function ShiftPage() {
           userId={user?.id}
           onClose={() => setCloseShift(false)}
           onDone={() => {
+            const closedId = active.session.id;
             setCloseShift(false);
             refresh();
+            setDetailJustClosed(true);
+            setDetailId(closedId);
           }}
         />
       )}
-      {detailId && <SessionDetailDialog id={detailId} onClose={() => setDetailId(null)} />}
+      {detailId && (
+        <SessionDetailDialog
+          id={detailId}
+          justClosed={detailJustClosed}
+          onClose={() => {
+            setDetailId(null);
+            setDetailJustClosed(false);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -536,16 +560,42 @@ function CloseShiftDialog({
   );
 }
 
-function SessionDetailDialog({ id, onClose }: { id: string; onClose: () => void }) {
+function SessionDetailDialog({
+  id,
+  justClosed,
+  onClose,
+}: {
+  id: string;
+  justClosed?: boolean;
+  onClose: () => void;
+}) {
   const [summary, setSummary] = useState<CashSessionSummary | null>(null);
+  const [printEnv, setPrintEnv] = useState<{
+    store: StoreInfo;
+    printer: PrinterConfig | null;
+    receiptCfg: ReceiptConfig;
+    printPrefs: PrintPrefs;
+  } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [printBusy, setPrintBusy] = useState(false);
+  const [printStatus, setPrintStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showPreview, setShowPreview] = useState(false);
 
   useEffect(() => {
     let alive = true;
     getRepo()
-      .then((r) => r.getCashSessionSummary(id))
-      .then((s) => {
-        if (alive) setSummary(s);
+      .then(async (r) => {
+        const [s, store, printer, receiptCfg, printPrefs] = await Promise.all([
+          r.getCashSessionSummary(id),
+          r.getStore(),
+          r.getPrinterConfig(),
+          r.getReceiptConfig(),
+          r.getPrintPrefs(),
+        ]);
+        if (alive) {
+          setSummary(s);
+          setPrintEnv({ store, printer, receiptCfg, printPrefs });
+        }
       })
       .catch((e) => {
         if (alive) setErr(e instanceof Error ? e.message : "Gagal memuat");
@@ -555,9 +605,53 @@ function SessionDetailDialog({ id, onClose }: { id: string; onClose: () => void 
     };
   }, [id]);
 
+  const zData = useMemo<ZReportData | null>(() => {
+    if (!summary) return null;
+    return {
+      store: printEnv?.store ?? { name: "Toko" },
+      summary,
+    };
+  }, [summary, printEnv]);
+
+  const zText = useMemo(() => {
+    if (!zData) return "";
+    const width = (printEnv?.receiptCfg ?? DEFAULT_RECEIPT_CONFIG).paperWidth;
+    return formatZReportText(zData, width);
+  }, [zData, printEnv]);
+
+  async function doPrintZ() {
+    if (!zData) return;
+    const prefs = printEnv?.printPrefs ?? DEFAULT_PRINT_PREFS;
+    setPrintStatus(null);
+    if (prefs.method === "none") {
+      setShowPreview(true);
+      setPrintStatus({
+        ok: true,
+        text: "Mode cetak diatur 'Tanpa cetak'. Gunakan pratinjau atau dialog sistem di bawah.",
+      });
+      return;
+    }
+    setPrintBusy(true);
+    try {
+      const res = await printZReportWithPrefs(zData, {
+        printer: printEnv?.printer ?? null,
+        receiptConfig: printEnv?.receiptCfg,
+        printPrefs: prefs,
+      });
+      if (res.status === "error") {
+        setShowPreview(true);
+        setPrintStatus({ ok: false, text: res.note ?? "Gagal mencetak Laporan Z." });
+      } else {
+        setPrintStatus({ ok: true, text: res.note ?? "Laporan Z tercetak." });
+      }
+    } finally {
+      setPrintBusy(false);
+    }
+  }
+
   return (
     <Modal
-      title="Detail shift"
+      title={justClosed ? "Shift ditutup — Laporan Z" : "Detail shift"}
       subtitle={summary ? fmtDateTime(summary.session.openedAt) : undefined}
       size="lg"
       onClose={onClose}
@@ -567,7 +661,62 @@ function SessionDetailDialog({ id, onClose }: { id: string; onClose: () => void 
       ) : !summary ? (
         <p className="py-6 text-center text-sm text-ink-faint">Memuat…</p>
       ) : (
-        <SummaryView summary={summary} />
+        <div className="space-y-4">
+          {justClosed && (
+            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              Shift berhasil ditutup. Anda dapat mencetak rekap Laporan Z di bawah ini.
+            </p>
+          )}
+          <SummaryView summary={summary} />
+          <div className="space-y-2 border-t border-line pt-4">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={doPrintZ}
+                disabled={printBusy}
+                className="flex-1 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
+              >
+                {printBusy ? "Mencetak…" : "Cetak Laporan Z"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPreview((v) => !v)}
+                className="rounded-xl border border-line px-3.5 py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+              >
+                {showPreview ? "Tutup pratinjau" : "Pratinjau"}
+              </button>
+            </div>
+            {printStatus && (
+              <p
+                role={printStatus.ok ? "status" : "alert"}
+                className={`rounded-lg px-3 py-2 text-xs font-medium ${
+                  printStatus.ok
+                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300"
+                }`}
+              >
+                {printStatus.text}
+              </p>
+            )}
+            {showPreview && zText && (
+              <div className="rounded-xl border border-line bg-subtle p-3">
+                <pre className="max-h-60 overflow-auto whitespace-pre font-mono text-xs leading-relaxed text-ink">
+                  {zText}
+                </pre>
+                <button
+                  type="button"
+                  onClick={() => {
+                    printReceiptSystem(zText);
+                    setPrintStatus({ ok: true, text: "Dialog cetak dibuka." });
+                  }}
+                  className="mt-2 w-full rounded-lg border border-line bg-card py-2 text-xs font-semibold text-ink transition hover:bg-app"
+                >
+                  Cetak via dialog sistem
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </Modal>
   );

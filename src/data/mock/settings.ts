@@ -1,5 +1,15 @@
-import { mergePrintPrefs, mergeReceiptConfig } from "@/domain/types";
-import type { PrinterConfig, PrintPrefs, ReceiptConfig, StoreInfo } from "@/domain/types";
+import {
+  mergePrintPrefs,
+  mergeReceiptConfig,
+  mergeShiftPrefs,
+  mergeTaxPrefs,
+  type PrinterConfig,
+  type PrintPrefs,
+  type ReceiptConfig,
+  type ShiftPrefs,
+  type StoreInfo,
+  type TaxPrefs,
+} from "@/domain/types";
 import type { Repo } from "../repo";
 import type { Store } from "../mock-repo";
 
@@ -13,6 +23,10 @@ type SettingsSlice = Pick<
   | "setReceiptConfig"
   | "getPrintPrefs"
   | "setPrintPrefs"
+  | "getTaxPrefs"
+  | "setTaxPrefs"
+  | "getShiftPrefs"
+  | "setShiftPrefs"
   | "backupDatabase"
   | "restoreDatabase"
 >;
@@ -75,6 +89,24 @@ export function createMockSettingsRepo({
 
     async setPrintPrefs(prefs: PrintPrefs) {
       db.printPrefs = mergePrintPrefs(prefs);
+      persistSettings();
+    },
+
+    async getTaxPrefs() {
+      return db.taxPrefs;
+    },
+
+    async setTaxPrefs(prefs: TaxPrefs) {
+      db.taxPrefs = mergeTaxPrefs(prefs);
+      persistSettings();
+    },
+
+    async getShiftPrefs() {
+      return db.shiftPrefs;
+    },
+
+    async setShiftPrefs(prefs: ShiftPrefs) {
+      db.shiftPrefs = mergeShiftPrefs(prefs);
       persistSettings();
     },
 

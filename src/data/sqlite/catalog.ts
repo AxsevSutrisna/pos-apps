@@ -14,7 +14,7 @@ import {
   toVariantRow,
   uid,
   VARIANT_BC_JOIN,
-  VARIANT_STOCK_JOIN,
+  variantStockJoin,
   type VariantDbRow,
 } from "./helpers";
 
@@ -83,6 +83,7 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
       const id = uid();
       const ts = nowIso();
       const baseUnit = input.unit?.trim() || "pcs";
+      const taxRate = Math.min(1, Math.max(0, Number(input.taxRate) || 0));
       await db.execute(
         `INSERT INTO Product (id, name, sku, categoryId, unit, costPrice, sellPrice, taxRate, isActive, createdAt, updatedAt)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10)`,
@@ -94,7 +95,7 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
           baseUnit,
           Math.round(input.costPrice),
           Math.round(input.sellPrice),
-          0,
+          taxRate,
           ts,
           ts,
         ],
@@ -111,7 +112,7 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
       await db.execute(
         `INSERT INTO ProductVariant (id, productId, name, sku, costPrice, sellPrice, taxRate, isActive, minStock, createdAt)
          VALUES ($1, $2, 'Default', $3, $4, $5, $6, 1, $7, $8)`,
-        [variantId, id, sku, Math.round(input.costPrice), Math.round(input.sellPrice), 0, minStock, ts],
+        [variantId, id, sku, Math.round(input.costPrice), Math.round(input.sellPrice), taxRate, minStock, ts],
       );
       if (barcode) {
         await db.execute(
@@ -187,10 +188,11 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
       const ts = nowIso();
       const baseUnit = input.unit?.trim() || "pcs";
       const first = specs[0];
+      const firstTax = Math.min(1, Math.max(0, Number(first.taxRate) || 0));
       await db.execute(
         `INSERT INTO Product (id, name, sku, categoryId, unit, costPrice, sellPrice, taxRate, isActive, createdAt, updatedAt)
-         VALUES ($1, $2, NULL, $3, $4, $5, $6, 0, 1, $7, $7)`,
-        [id, name, categoryId, baseUnit, Math.round(first.costPrice), Math.round(first.sellPrice), ts],
+         VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, 1, $8, $8)`,
+        [id, name, categoryId, baseUnit, Math.round(first.costPrice), Math.round(first.sellPrice), firstTax, ts],
       );
       await db.execute(
         `INSERT INTO ProductUnit (id, productId, name, factor, isBase, isActive, createdAt)
@@ -202,11 +204,12 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
         const sku = s.sku?.trim() || null;
         const bc = s.barcode?.trim() || null;
         const minStock = Math.max(0, Math.round(s.minStock ?? 5));
+        const taxRate = Math.min(1, Math.max(0, Number(s.taxRate) || 0));
         const variantId = uid();
         await db.execute(
           `INSERT INTO ProductVariant (id, productId, name, sku, costPrice, sellPrice, taxRate, isActive, minStock, createdAt)
-           VALUES ($1, $2, $3, $4, $5, $6, 0, 1, $7, $8)`,
-          [variantId, id, vn, sku, Math.round(s.costPrice), Math.round(s.sellPrice), minStock, ts],
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9)`,
+          [variantId, id, vn, sku, Math.round(s.costPrice), Math.round(s.sellPrice), taxRate, minStock, ts],
         );
         if (bc)
           await db.execute(
@@ -294,7 +297,8 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
       await db.execute("DELETE FROM Category WHERE id = $1", [id]);
     },
 
-    async listCatalog(): Promise<ProductWithVariants[]> {
+    async listCatalog(warehouseId?: string): Promise<ProductWithVariants[]> {
+      const stockJoin = warehouseId ? variantStockJoin("$1") : variantStockJoin();
       const rows = await db.select<
         (VariantDbRow & { productActive: number; categoryId: string | null })[]
       >(
@@ -306,9 +310,10 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
          JOIN Product p ON p.id = v.productId
          LEFT JOIN Category c ON c.id = p.categoryId
          ${VARIANT_BC_JOIN}
-         ${VARIANT_STOCK_JOIN}
+         ${stockJoin}
          WHERE v.isArchived = 0
          ORDER BY p.name, v.name`,
+        warehouseId ? [warehouseId] : [],
       );
       const byProduct = new Map<string, ProductWithVariants>();
       const variantById = new Map<string, VariantRow>();
@@ -361,9 +366,11 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
       return [...byProduct.values()];
     },
 
-    async findVariantByCode(raw): Promise<VariantRow | null> {
+    async findVariantByCode(raw, warehouseId?: string): Promise<VariantRow | null> {
       const code = raw.trim();
       if (!code) return null;
+      const stockJoin = warehouseId ? variantStockJoin("$2") : variantStockJoin();
+      const args = warehouseId ? [code, warehouseId] : [code];
       // 1) Cocokkan barcode persis.
       const byBc = await db.select<VariantDbRow[]>(
         `SELECT v.id AS variantId, v.productId, p.name AS productName, v.name AS variantName,
@@ -374,10 +381,10 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
          JOIN ProductVariant v ON v.id = b.variantId
          JOIN Product p ON p.id = v.productId
          LEFT JOIN Category c ON c.id = p.categoryId
-         ${VARIANT_STOCK_JOIN}
+         ${stockJoin}
          WHERE b.code = $1 AND v.isActive = 1 AND v.isArchived = 0 AND p.isActive = 1
          LIMIT 1`,
-        [code],
+        args,
       );
       if (byBc[0]) return toVariantRow(byBc[0]);
       // 2) Fallback: SKU persis atau nama produk/varian mengandung teks.
@@ -390,12 +397,12 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
          JOIN Product p ON p.id = v.productId
          LEFT JOIN Category c ON c.id = p.categoryId
          ${VARIANT_BC_JOIN}
-         ${VARIANT_STOCK_JOIN}
+         ${stockJoin}
          WHERE v.isActive = 1 AND v.isArchived = 0 AND p.isActive = 1
            AND (v.sku = $1 OR p.name LIKE '%' || $1 || '%' OR v.name LIKE '%' || $1 || '%')
          ORDER BY p.name, v.name
          LIMIT 1`,
-        [code],
+        args,
       );
       return other[0] ? toVariantRow(other[0]) : null;
     },
@@ -430,10 +437,11 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
       const id = uid();
       const ts = nowIso();
       const minStock = Math.max(0, Math.round(input.minStock ?? 5));
+      const taxRate = Math.min(1, Math.max(0, Number(input.taxRate) || 0));
       await db.execute(
         `INSERT INTO ProductVariant (id, productId, name, sku, costPrice, sellPrice, taxRate, isActive, minStock, createdAt)
-         VALUES ($1, $2, $3, $4, $5, $6, 0, 1, $7, $8)`,
-        [id, productId, name, sku, Math.round(input.costPrice), Math.round(input.sellPrice), minStock, ts],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9)`,
+        [id, productId, name, sku, Math.round(input.costPrice), Math.round(input.sellPrice), taxRate, minStock, ts],
       );
       if (barcode) {
         await db.execute(
@@ -472,6 +480,11 @@ export function createCatalogRepo({ db }: SqliteContext): CatalogSlice {
       if (input.sellPrice !== undefined)
         await db.execute("UPDATE ProductVariant SET sellPrice = $1 WHERE id = $2", [
           Math.round(Math.max(0, input.sellPrice)),
+          input.id,
+        ]);
+      if (input.taxRate !== undefined)
+        await db.execute("UPDATE ProductVariant SET taxRate = $1 WHERE id = $2", [
+          Math.min(1, Math.max(0, Number(input.taxRate) || 0)),
           input.id,
         ]);
       if (input.isActive !== undefined)

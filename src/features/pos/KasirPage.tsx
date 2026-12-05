@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { calcTotals, type CartLine } from "@/domain/cart";
+import { useNavigate } from "react-router-dom";
+import { calcTotals, lineTotal, type CartLine } from "@/domain/cart";
 import { formatRupiah } from "@/domain/format";
 import { formatReceiptText, type ReceiptData } from "@/domain/receipt";
-import { printReceipt, printReceiptSystem } from "@/services/printing";
+import { printReceiptWithPrefs } from "@/services/printing";
 import { getRepo } from "@/data/repo";
 import { useAsyncData } from "@/hooks/useAsyncData";
 import { useAuth } from "@/app/auth";
@@ -29,6 +30,7 @@ const lineKey = (variantId: string, unitName: string) => `${variantId}|${unitNam
 
 export function KasirPage() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const { data: store } = useAsyncData(() => getRepo().then((r) => r.getStore()));
   const { data: printer } = useAsyncData(() =>
     getRepo().then((r) => r.getPrinterConfig()),
@@ -42,6 +44,12 @@ export function KasirPage() {
   const { data: groups } = useAsyncData(() => getRepo().then((r) => r.listCustomerGroups()));
   const { data: receiptCfg } = useAsyncData(() => getRepo().then((r) => r.getReceiptConfig()));
   const { data: printPrefs } = useAsyncData(() => getRepo().then((r) => r.getPrintPrefs()));
+  const { data: taxPrefs } = useAsyncData(() => getRepo().then((r) => r.getTaxPrefs()));
+  const { data: shiftState, loading: shiftLoading } = useAsyncData(async () => {
+    const r = await getRepo();
+    const [prefs, active] = await Promise.all([r.getShiftPrefs(), r.getActiveCashSession()]);
+    return { prefs, active };
+  });
   const { data: held, reload: reloadHeld } = useAsyncData(() =>
     getRepo().then((r) => r.listHeldSales()),
   );
@@ -51,11 +59,14 @@ export function KasirPage() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [groupId, setGroupId] = useState<string>("");
   const [discountKey, setDiscountKey] = useState<string | null>(null);
+  const [rawOrderDiscount, setRawOrderDiscount] = useState(0);
+  const [orderDiscountOpen, setOrderDiscountOpen] = useState(false);
   const [holdOpen, setHoldOpen] = useState(false);
   const [heldListOpen, setHeldListOpen] = useState(false);
   const [heldBusy, setHeldBusy] = useState(false);
   const [customer, setCustomer] = useState<CustomerRow | null>(null);
   const [customerPickOpen, setCustomerPickOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   // Pilih grup harga default begitu daftar grup termuat.
   useEffect(() => {
@@ -78,7 +89,14 @@ export function KasirPage() {
   const [lastReceiptData, setLastReceiptData] = useState<ReceiptData | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
-  const totals = useMemo(() => calcTotals(lines), [lines]);
+  const shiftBlocked =
+    !shiftLoading && !!shiftState?.prefs.requireOpenShift && !shiftState?.active;
+  const netAfterLineDiscounts = useMemo(
+    () => lines.reduce((s, l) => s + lineTotal(l), 0),
+    [lines],
+  );
+  const orderDiscountRp = Math.min(rawOrderDiscount, netAfterLineDiscounts);
+  const totals = useMemo(() => calcTotals(lines, orderDiscountRp), [lines, orderDiscountRp]);
   const itemCount = useMemo(() => lines.reduce((s, l) => s + l.qty, 0), [lines]);
 
   const focusSearch = () => searchRef.current?.focus();
@@ -182,6 +200,8 @@ export function KasirPage() {
     setLines([]);
     setScanError(null);
     setDiscountKey(null);
+    setRawOrderDiscount(0);
+    setOrderDiscountOpen(false);
   }
 
   // Terapkan diskon (Rupiah) pada satu baris keranjang; 0 menghapus diskon.
@@ -202,7 +222,13 @@ export function KasirPage() {
     setHeldBusy(true);
     try {
       const repo = await getRepo();
-      await repo.holdSale({ label: label || null, groupId, cashierId: user?.id, items: lines });
+      await repo.holdSale({
+        label: label || null,
+        groupId,
+        orderDiscount: orderDiscountRp,
+        cashierId: user?.id,
+        items: lines,
+      });
       clearCart();
       setHoldOpen(false);
       reloadHeld();
@@ -223,6 +249,8 @@ export function KasirPage() {
       if (data) {
         setLines(data.lines);
         if (data.groupId) setGroupId(data.groupId);
+        setRawOrderDiscount(data.orderDiscount ?? 0);
+        setOrderDiscountOpen(false);
       }
       await repo.deleteHeldSale(id);
       reloadHeld();
@@ -254,7 +282,7 @@ export function KasirPage() {
   }
 
   function openPay() {
-    if (!lines.length) return;
+    if (!lines.length || shiftBlocked) return;
     setPayError(null);
     setSaleResult(null);
     setPayOpen(true);
@@ -262,20 +290,12 @@ export function KasirPage() {
 
   // Cetak struk sesuai preferensi (metode thermal/sistem/tanpa). Kembalikan catatan hasil.
   async function printByPrefs(data: ReceiptData): Promise<string | null> {
-    const prefs = printPrefs ?? DEFAULT_PRINT_PREFS;
-    const cfg = receiptCfg ?? undefined;
-    if (prefs.method === "none") return null;
-    if (prefs.method === "system") {
-      printReceiptSystem(formatReceiptText(data, cfg));
-      return "Dialog cetak dibuka.";
-    }
-    if (!printer) return "Printer thermal belum diatur (Pengaturan).";
-    try {
-      await printReceipt(data, printer, cfg, prefs.copies);
-      return "Struk tercetak.";
-    } catch (err) {
-      return err instanceof Error ? err.message : "Gagal mencetak struk.";
-    }
+    const res = await printReceiptWithPrefs(data, {
+      printer: printer ?? null,
+      receiptConfig: receiptCfg ?? undefined,
+      printPrefs: printPrefs ?? undefined,
+    });
+    return res.note;
   }
 
   async function handlePay(payments: Tender[]) {
@@ -292,6 +312,7 @@ export function KasirPage() {
       const repo = await getRepo();
       const sale = await repo.createSale({
         items: lines,
+        orderDiscount: orderDiscountRp,
         payments,
         cashierId: user?.id,
         customerId: customer?.id ?? null,
@@ -340,22 +361,86 @@ export function KasirPage() {
     focusSearch();
   }
 
-  // Pintasan keyboard: F2 buka pembayaran.
+  // Pintasan keyboard POS: F1 cari, F2 bayar, F4 tahan, F6 tertahan, F8 pelanggan, F9 diskon nota, Esc batal.
   useEffect(() => {
+    const anyModalOpen =
+      payOpen || holdOpen || heldListOpen || customerPickOpen || shortcutsOpen;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "F2") {
-        e.preventDefault();
-        if (!payOpen && lines.length) openPay();
+      if (e.key === "Escape") {
+        if (shortcutsOpen) {
+          e.preventDefault();
+          setShortcutsOpen(false);
+          return;
+        }
+        if (anyModalOpen) return;
+        if (discountKey !== null) {
+          e.preventDefault();
+          setDiscountKey(null);
+          focusSearch();
+          return;
+        }
+        if (orderDiscountOpen) {
+          e.preventDefault();
+          setOrderDiscountOpen(false);
+          focusSearch();
+          return;
+        }
+        if (query) {
+          e.preventDefault();
+          setQuery("");
+          setScanError(null);
+          focusSearch();
+        }
+        return;
+      }
+      if (anyModalOpen) return;
+      switch (e.key) {
+        case "F1":
+          e.preventDefault();
+          searchRef.current?.focus();
+          searchRef.current?.select();
+          break;
+        case "F2":
+          e.preventDefault();
+          if (lines.length && !shiftBlocked) openPay();
+          break;
+        case "F4":
+          e.preventDefault();
+          if (lines.length) setHoldOpen(true);
+          break;
+        case "F6":
+          e.preventDefault();
+          setHeldListOpen(true);
+          break;
+        case "F8":
+          e.preventDefault();
+          setCustomerPickOpen(true);
+          break;
+        case "F9":
+          e.preventDefault();
+          if (lines.length) setOrderDiscountOpen(true);
+          break;
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [payOpen, lines.length]);
+  }, [
+    payOpen,
+    holdOpen,
+    heldListOpen,
+    customerPickOpen,
+    shortcutsOpen,
+    discountKey,
+    orderDiscountOpen,
+    query,
+    lines.length,
+    shiftBlocked,
+  ]);
 
   return (
     <div className="flex h-full flex-col bg-app text-ink">
-      <Header printerReady={!!printer} />
+      <Header printerReady={!!printer} onOpenShortcuts={() => setShortcutsOpen(true)} />
 
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* KIRI (±65%): pencarian + katalog produk */}
@@ -374,8 +459,11 @@ export function KasirPage() {
               placeholder="Scan barcode atau cari nama / SKU produk…"
               autoFocus
               autoComplete="off"
-              className="w-full rounded-xl border border-line bg-subtle py-3 pl-11 pr-4 text-base text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
+              className="w-full rounded-xl border border-line bg-subtle py-3 pl-11 pr-12 text-base text-ink outline-none transition focus:border-brand-500 focus:bg-card focus:ring-2 focus:ring-brand-500/20"
             />
+            <span className="pointer-events-none absolute inset-y-0 right-0 hidden items-center pr-3 sm:flex">
+              <Kbd>F1</Kbd>
+            </span>
           </form>
           {scanError && (
             <p role="alert" className="mt-2 shrink-0 text-sm font-medium text-red-600 dark:text-red-400">
@@ -412,17 +500,19 @@ export function KasirPage() {
               {(held?.length ?? 0) > 0 && (
                 <button
                   onClick={() => setHeldListOpen(true)}
-                  className="rounded-md px-2 py-1 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
                 >
                   Tertahan · {held!.length}
+                  <Kbd>F6</Kbd>
                 </button>
               )}
               {lines.length > 0 && (
                 <button
                   onClick={() => setHoldOpen(true)}
-                  className="rounded-md px-2 py-1 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
                 >
                   Tahan
+                  <Kbd>F4</Kbd>
                 </button>
               )}
               {lines.length > 0 && (
@@ -443,9 +533,10 @@ export function KasirPage() {
                 <span className="min-w-0 flex-1 truncate text-sm font-medium">{customer.name}</span>
                 <button
                   onClick={() => setCustomerPickOpen(true)}
-                  className="shrink-0 text-xs font-medium text-brand-600 transition hover:underline dark:text-brand-400"
+                  className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-brand-600 transition hover:underline dark:text-brand-400"
                 >
                   Ganti
+                  <Kbd>F8</Kbd>
                 </button>
                 <button
                   onClick={() => setCustomer(null)}
@@ -457,9 +548,10 @@ export function KasirPage() {
             ) : (
               <button
                 onClick={() => setCustomerPickOpen(true)}
-                className="min-w-0 flex-1 truncate text-left text-sm text-ink-faint transition hover:text-brand-600 dark:hover:text-brand-400"
+                className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-sm text-ink-faint transition hover:text-brand-600 dark:hover:text-brand-400"
               >
-                + Pilih (untuk kasbon / riwayat)
+                <span className="truncate">+ Pilih (untuk kasbon / riwayat)</span>
+                <Kbd>F8</Kbd>
               </button>
             )}
           </div>
@@ -539,7 +631,7 @@ export function KasirPage() {
 
                     <div className="mt-1.5">
                       {discountKey === key ? (
-                        <LineDiscountEditor
+                        <InlineDiscountEditor
                           gross={gross}
                           current={l.discount ?? 0}
                           onApply={(v) => setLineDiscount(key, v)}
@@ -583,10 +675,59 @@ export function KasirPage() {
           <div className="shrink-0 border-t border-line p-4">
             <div className="space-y-1 tabular-nums">
               <Row label="Subtotal" value={formatRupiah(totals.subtotal)} />
+              {lines.length > 0 && (
+                <div className="py-0.5">
+                  {orderDiscountOpen ? (
+                    <InlineDiscountEditor
+                      gross={netAfterLineDiscounts}
+                      current={orderDiscountRp}
+                      onApply={(v) => {
+                        setRawOrderDiscount(v);
+                        setOrderDiscountOpen(false);
+                      }}
+                      onCancel={() => setOrderDiscountOpen(false)}
+                    />
+                  ) : orderDiscountRp > 0 ? (
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-ink-muted">Diskon nota</span>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium tabular-nums text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                          −{formatRupiah(orderDiscountRp)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setOrderDiscountOpen(true)}
+                          className="font-medium text-brand-600 transition hover:underline dark:text-brand-400"
+                        >
+                          Ubah
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRawOrderDiscount(0)}
+                          className="font-medium text-ink-faint transition hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setOrderDiscountOpen(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-faint transition hover:text-brand-600 dark:hover:text-brand-400"
+                    >
+                      + Diskon nota
+                      <Kbd>F9</Kbd>
+                    </button>
+                  )}
+                </div>
+              )}
               {totals.discount > 0 && (
                 <Row label="Diskon" value={`-${formatRupiah(totals.discount)}`} />
               )}
-              {totals.tax > 0 && <Row label="Pajak" value={formatRupiah(totals.tax)} />}
+              {totals.tax > 0 && (
+                <Row label={taxPrefs?.label || "Pajak"} value={formatRupiah(totals.tax)} />
+              )}
               <div className="flex items-baseline justify-between pt-1">
                 <span className="text-base font-semibold">Total</span>
                 <span className="text-2xl font-extrabold text-brand-600 dark:text-brand-400">
@@ -594,9 +735,24 @@ export function KasirPage() {
                 </span>
               </div>
             </div>
+            {shiftBlocked && (
+              <div
+                role="alert"
+                className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+              >
+                <span>Wajib buka shift sebelum melakukan transaksi.</span>
+                <button
+                  type="button"
+                  onClick={() => navigate("/shift")}
+                  className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white transition hover:bg-amber-700"
+                >
+                  Buka Shift
+                </button>
+              </div>
+            )}
             <button
               onClick={openPay}
-              disabled={lines.length === 0}
+              disabled={lines.length === 0 || shiftBlocked}
               className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 py-4 text-lg font-bold text-white shadow-brand transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {lines.length === 0 ? "Bayar" : `Bayar · ${formatRupiah(totals.total)}`}
@@ -658,6 +814,8 @@ export function KasirPage() {
           onClose={() => setCustomerPickOpen(false)}
         />
       )}
+
+      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
     </div>
   );
 }
@@ -796,8 +954,8 @@ function CustomerPickDialog({
   );
 }
 
-/** Editor diskon per baris: nilai dalam Rupiah atau persen (dari bruto baris). */
-function LineDiscountEditor({
+/** Editor diskon inline (per baris atau nota): nilai dalam Rupiah atau persen. */
+function InlineDiscountEditor({
   gross,
   current,
   onApply,
@@ -843,6 +1001,9 @@ function LineDiscountEditor({
           if (e.key === "Enter") {
             e.preventDefault();
             onApply(clamped);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
           }
         }}
         inputMode="numeric"
@@ -974,7 +1135,13 @@ function HeldListDialog({
   );
 }
 
-function Header({ printerReady }: { printerReady: boolean }) {
+function Header({
+  printerReady,
+  onOpenShortcuts,
+}: {
+  printerReady: boolean;
+  onOpenShortcuts: () => void;
+}) {
   const [clock, setClock] = useState(() => new Date());
   useEffect(() => {
     const id = setInterval(() => setClock(new Date()), 30_000);
@@ -985,7 +1152,15 @@ function Header({ printerReady }: { printerReady: boolean }) {
     <header className="flex shrink-0 items-center gap-3 border-b border-line bg-panel px-4 py-2.5">
       <h1 className="text-base font-bold">Kasir</h1>
 
-      <div className="ml-auto flex items-center gap-4 text-sm">
+      <div className="ml-auto flex items-center gap-3 text-sm">
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          className="hidden items-center gap-1.5 rounded-lg border border-line px-2.5 py-1 text-xs font-medium text-ink-muted transition hover:bg-subtle hover:text-ink sm:inline-flex"
+        >
+          <span aria-hidden="true">?</span>
+          Pintasan
+        </button>
         <span className="flex items-center gap-1.5 text-ink-muted">
           <span
             className={`h-2.5 w-2.5 rounded-full ${
@@ -1000,6 +1175,42 @@ function Header({ printerReady }: { printerReady: boolean }) {
         </span>
       </div>
     </header>
+  );
+}
+
+const POS_SHORTCUTS: { keys: string; desc: string }[] = [
+  { keys: "F1", desc: "Fokus & pilih kotak cari / scan barcode" },
+  { keys: "F2", desc: "Buka dialog pembayaran" },
+  { keys: "F4", desc: "Tahan transaksi (open bill)" },
+  { keys: "F6", desc: "Lihat daftar transaksi tertahan" },
+  { keys: "F8", desc: "Pilih / tambah pelanggan" },
+  { keys: "F9", desc: "Atur diskon nota" },
+  { keys: "Esc", desc: "Tutup editor / dialog aktif atau bersihkan pencarian" },
+  { keys: "Enter", desc: "Tambah produk hasil scan / konfirmasi pembayaran" },
+];
+
+function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal title="Pintasan Keyboard Kasir" subtitle="Operasikan kasir lebih cepat tanpa mouse" onClose={onClose}>
+      <ul className="divide-y divide-line">
+        {POS_SHORTCUTS.map((s) => (
+          <li key={s.keys} className="flex items-center justify-between gap-4 py-2.5 text-sm">
+            <span className="text-ink-muted">{s.desc}</span>
+            <kbd className="shrink-0 rounded-md border border-line bg-subtle px-2 py-1 text-xs font-semibold text-ink">
+              {s.keys}
+            </kbd>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}
+
+function Kbd({ children }: { children: React.ReactNode }) {
+  return (
+    <kbd className="hidden rounded border border-line bg-subtle px-1.5 py-0.5 text-[10px] font-semibold leading-none text-ink-muted sm:inline">
+      {children}
+    </kbd>
   );
 }
 

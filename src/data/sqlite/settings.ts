@@ -1,7 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { SEED_STORE } from "@/domain/seed-data";
-import { mergePrintPrefs, mergeReceiptConfig } from "@/domain/types";
-import type { PrinterConfig, PrintPrefs, ReceiptConfig, StoreInfo } from "@/domain/types";
+import {
+  mergePrintPrefs,
+  mergeReceiptConfig,
+  mergeShiftPrefs,
+  mergeTaxPrefs,
+  type PrinterConfig,
+  type PrintPrefs,
+  type ReceiptConfig,
+  type ShiftPrefs,
+  type StoreInfo,
+  type TaxPrefs,
+} from "@/domain/types";
 import type { Repo } from "../repo";
 import type { SqliteContext } from "./context";
 
@@ -15,6 +25,10 @@ type SettingsSlice = Pick<
   | "setReceiptConfig"
   | "getPrintPrefs"
   | "setPrintPrefs"
+  | "getTaxPrefs"
+  | "setTaxPrefs"
+  | "getShiftPrefs"
+  | "setShiftPrefs"
   | "backupDatabase"
   | "restoreDatabase"
 >;
@@ -114,9 +128,53 @@ export function createSettingsRepo({ db }: SqliteContext): SettingsSlice {
     },
 
     async setPrintPrefs(prefs: PrintPrefs) {
-      const val = JSON.stringify(prefs);
+      const val = JSON.stringify(mergePrintPrefs(prefs));
       await db.execute(
         "INSERT INTO Setting (key, value) VALUES ('printPrefs', $1) ON CONFLICT(key) DO UPDATE SET value = $2",
+        [val, val],
+      );
+    },
+
+    async getTaxPrefs(): Promise<TaxPrefs> {
+      const r = await db.select<{ value: string }[]>(
+        "SELECT value FROM Setting WHERE key = 'taxPrefs'",
+      );
+      if (r[0]) {
+        try {
+          return mergeTaxPrefs(JSON.parse(r[0].value));
+        } catch {
+          /* fallback ke default */
+        }
+      }
+      return mergeTaxPrefs(null);
+    },
+
+    async setTaxPrefs(prefs: TaxPrefs) {
+      const val = JSON.stringify(mergeTaxPrefs(prefs));
+      await db.execute(
+        "INSERT INTO Setting (key, value) VALUES ('taxPrefs', $1) ON CONFLICT(key) DO UPDATE SET value = $2",
+        [val, val],
+      );
+    },
+
+    async getShiftPrefs(): Promise<ShiftPrefs> {
+      const r = await db.select<{ value: string }[]>(
+        "SELECT value FROM Setting WHERE key = 'shiftPrefs'",
+      );
+      if (r[0]) {
+        try {
+          return mergeShiftPrefs(JSON.parse(r[0].value));
+        } catch {
+          /* fallback ke default */
+        }
+      }
+      return mergeShiftPrefs(null);
+    },
+
+    async setShiftPrefs(prefs: ShiftPrefs) {
+      const val = JSON.stringify(mergeShiftPrefs(prefs));
+      await db.execute(
+        "INSERT INTO Setting (key, value) VALUES ('shiftPrefs', $1) ON CONFLICT(key) DO UPDATE SET value = $2",
         [val, val],
       );
     },

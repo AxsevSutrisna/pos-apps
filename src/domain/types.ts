@@ -606,6 +606,50 @@ export function mergePrintPrefs(p: Partial<PrintPrefs> | null | undefined): Prin
   };
 }
 
+/** Preferensi pajak / PPN toko (disimpan di Setting key 'taxPrefs'). */
+export interface TaxPrefs {
+  enabled: boolean; // aktifkan pajak default saat membuat produk baru
+  defaultRatePct: number; // persen, mis. 11 untuk PPN 11%
+  label: string; // label tampilan pajak, mis. "PPN"
+}
+
+export const DEFAULT_TAX_PREFS: TaxPrefs = {
+  enabled: false,
+  defaultRatePct: 11,
+  label: "PPN",
+};
+
+export function mergeTaxPrefs(p: Partial<TaxPrefs> | null | undefined): TaxPrefs {
+  const d = DEFAULT_TAX_PREFS;
+  if (!p) return d;
+  const rawPct = Number(p.defaultRatePct);
+  const defaultRatePct = Number.isFinite(rawPct)
+    ? Math.min(100, Math.max(0, Math.round(rawPct * 100) / 100))
+    : d.defaultRatePct;
+  return {
+    enabled: Boolean(p.enabled ?? d.enabled),
+    defaultRatePct,
+    label: (p.label ?? d.label).trim() || d.label,
+  };
+}
+
+/** Preferensi operasional shift kasir (disimpan di Setting key 'shiftPrefs'). */
+export interface ShiftPrefs {
+  requireOpenShift: boolean; // bila true, Kasir wajib punya shift OPEN sebelum transaksi
+}
+
+export const DEFAULT_SHIFT_PREFS: ShiftPrefs = {
+  requireOpenShift: false,
+};
+
+export function mergeShiftPrefs(p: Partial<ShiftPrefs> | null | undefined): ShiftPrefs {
+  const d = DEFAULT_SHIFT_PREFS;
+  if (!p) return d;
+  return {
+    requireOpenShift: Boolean(p.requireOpenShift ?? d.requireOpenShift),
+  };
+}
+
 /** Gabungkan config tersimpan (mungkin parsial/lama) di atas default. */
 export function mergeReceiptConfig(p: Partial<ReceiptConfig> | null | undefined): ReceiptConfig {
   const d = DEFAULT_RECEIPT_CONFIG;

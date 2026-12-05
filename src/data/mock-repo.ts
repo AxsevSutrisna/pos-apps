@@ -24,6 +24,8 @@ import type {
   Permission,
   PrinterConfig,
   PrintPrefs,
+  ShiftPrefs,
+  TaxPrefs,
   Product,
   ProductVariant,
   Role,
@@ -39,7 +41,12 @@ import type {
   VariantRow,
   Warehouse,
 } from "@/domain/types";
-import { mergePrintPrefs, mergeReceiptConfig } from "@/domain/types";
+import {
+  mergePrintPrefs,
+  mergeReceiptConfig,
+  mergeShiftPrefs,
+  mergeTaxPrefs,
+} from "@/domain/types";
 import type {
   NewCustomerInput,
   NewExpenseInput,
@@ -322,6 +329,8 @@ export interface Store {
   printer: PrinterConfig | null;
   receipt: ReceiptConfig;
   printPrefs: PrintPrefs;
+  taxPrefs: TaxPrefs;
+  shiftPrefs: ShiftPrefs;
   roles: MockRole[];
   users: MockUser[];
 }
@@ -335,6 +344,8 @@ function loadSettings(): {
   printer: PrinterConfig | null;
   receipt: ReceiptConfig;
   printPrefs: PrintPrefs;
+  taxPrefs: TaxPrefs;
+  shiftPrefs: ShiftPrefs;
 } {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -345,6 +356,8 @@ function loadSettings(): {
         printer: p.printer ?? null,
         receipt: mergeReceiptConfig(p.receipt),
         printPrefs: mergePrintPrefs(p.printPrefs),
+        taxPrefs: mergeTaxPrefs(p.taxPrefs),
+        shiftPrefs: mergeShiftPrefs(p.shiftPrefs),
       };
     }
   } catch {
@@ -355,6 +368,8 @@ function loadSettings(): {
     printer: null,
     receipt: mergeReceiptConfig(null),
     printPrefs: mergePrintPrefs(null),
+    taxPrefs: mergeTaxPrefs(null),
+    shiftPrefs: mergeShiftPrefs(null),
   };
 }
 
@@ -506,6 +521,8 @@ function seed(): Store {
     printer: settings.printer,
     receipt: settings.receipt,
     printPrefs: settings.printPrefs,
+    taxPrefs: settings.taxPrefs,
+    shiftPrefs: settings.shiftPrefs,
     roles: [],
     users: [],
   };
@@ -610,6 +627,8 @@ export function createMockRepo(): Repo {
           printer: db.printer,
           receipt: db.receipt,
           printPrefs: db.printPrefs,
+          taxPrefs: db.taxPrefs,
+          shiftPrefs: db.shiftPrefs,
         }),
       );
     } catch {

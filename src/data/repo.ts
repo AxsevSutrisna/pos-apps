@@ -33,11 +33,13 @@ import type {
   SaleDetail,
   SaleListRow,
   SalesReport,
+  ShiftPrefs,
   StockLedgerRow,
   StockOpnameRow,
   StockTransferRow,
   StoreInfo,
   Supplier,
+  TaxPrefs,
   User,
   VariantRow,
   Warehouse,
@@ -50,6 +52,7 @@ export interface NewProductInput {
   unit?: string;
   costPrice: number;
   sellPrice: number;
+  taxRate?: number;
   barcode?: string;
   openingStock?: number;
   minStock?: number;
@@ -71,6 +74,7 @@ export interface NewVariantSpec {
   barcode?: string;
   costPrice: number;
   sellPrice: number;
+  taxRate?: number;
   openingStock?: number;
   minStock?: number;
 }
@@ -90,6 +94,7 @@ export interface NewVariantInput {
   barcode?: string;
   costPrice: number;
   sellPrice: number;
+  taxRate?: number;
   openingStock?: number;
   minStock?: number;
 }
@@ -102,6 +107,7 @@ export interface UpdateVariantInput {
   barcode?: string | null;
   costPrice?: number;
   sellPrice?: number;
+  taxRate?: number;
   isActive?: boolean;
   minStock?: number;
 }
@@ -118,10 +124,13 @@ export interface PurchaseLineInput {
   unitName: string;
   unitFactor: number; // satuan dasar per 1 satuan beli
   unitCost: number; // harga beli per satuan beli
+  batchNo?: string | null; // nomor batch opsional (khusus penerimaan)
+  expiryDate?: string | null; // YYYY-MM-DD opsional (khusus penerimaan)
 }
 
 export interface CreatePurchaseInput {
   supplierId?: string | null;
+  warehouseId?: string; // default wh-default bila tak diisi
   note?: string;
   userId?: string;
   purchaseOrderId?: string | null; // bila penerimaan berasal dari sebuah PO
@@ -161,6 +170,7 @@ export interface CreateSaleInput {
   orderDiscount?: number;
   payments: PaymentInput[];
   cashierId?: string;
+  warehouseId?: string; // default wh-default bila tak diisi
   note?: string;
   customerId?: string | null; // bila diisi & pembayaran < total → sisanya jadi piutang
 }
@@ -169,6 +179,7 @@ export interface CreateSaleInput {
 export interface HoldSaleInput {
   label?: string | null; // nama pelanggan/meja (opsional)
   groupId: string; // tingkat harga aktif saat ditahan
+  orderDiscount?: number; // diskon nota dalam Rupiah (opsional)
   note?: string | null;
   cashierId?: string | null;
   items: CartLine[];
@@ -177,6 +188,7 @@ export interface HoldSaleInput {
 /** Data keranjang yang dikembalikan saat memanggil transaksi tertahan. */
 export interface HeldSaleData {
   groupId: string;
+  orderDiscount: number;
   note: string | null;
   lines: CartLine[];
 }
@@ -296,8 +308,8 @@ export interface Repo {
   updateCategory(id: string, name: string): Promise<void>;
   deleteCategory(id: string): Promise<void>;
   // --- Varian (fondasi P1 multi-varian) ---
-  listCatalog(): Promise<ProductWithVariants[]>;
-  findVariantByCode(code: string): Promise<VariantRow | null>;
+  listCatalog(warehouseId?: string): Promise<ProductWithVariants[]>;
+  findVariantByCode(code: string, warehouseId?: string): Promise<VariantRow | null>;
   createVariant(productId: string, input: NewVariantInput): Promise<string>;
   updateVariant(input: UpdateVariantInput): Promise<void>;
   /** Arsipkan varian (soft-delete bila sudah dipakai; hapus bila belum). */
@@ -396,6 +408,10 @@ export interface Repo {
   setReceiptConfig(cfg: ReceiptConfig): Promise<void>;
   getPrintPrefs(): Promise<PrintPrefs>;
   setPrintPrefs(prefs: PrintPrefs): Promise<void>;
+  getTaxPrefs(): Promise<TaxPrefs>;
+  setTaxPrefs(prefs: TaxPrefs): Promise<void>;
+  getShiftPrefs(): Promise<ShiftPrefs>;
+  setShiftPrefs(prefs: ShiftPrefs): Promise<void>;
   getSalesReport(fromISO: string, toISO: string): Promise<SalesReport>;
   listUsers(): Promise<User[]>;
   login(username: string, pin: string): Promise<User | null>;

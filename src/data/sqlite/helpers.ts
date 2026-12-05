@@ -47,6 +47,11 @@ export function toVariantRow(r: VariantDbRow): VariantRow {
 // Derived table stok per varian (hindari subquery berkorelasi / N+1).
 export const VARIANT_STOCK_JOIN =
   "LEFT JOIN (SELECT variantId, SUM(qty) AS stock FROM StockMovement WHERE variantId IS NOT NULL GROUP BY variantId) st ON st.variantId = v.id";
+export function variantStockJoin(warehouseParam?: string): string {
+  return warehouseParam
+    ? `LEFT JOIN (SELECT variantId, SUM(qty) AS stock FROM StockMovement WHERE variantId IS NOT NULL AND warehouseId = ${warehouseParam} GROUP BY variantId) st ON st.variantId = v.id`
+    : VARIANT_STOCK_JOIN;
+}
 // Barcode tunggal per varian (MIN agar deterministik bila >1).
 export const VARIANT_BC_JOIN =
   "LEFT JOIN (SELECT variantId, MIN(code) AS code FROM Barcode WHERE variantId IS NOT NULL GROUP BY variantId) bc ON bc.variantId = v.id";

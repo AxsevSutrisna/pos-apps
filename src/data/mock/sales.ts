@@ -162,7 +162,8 @@ export function createMockSalesRepo({ db, variantStockOf }: MockSalesContext): S
     // ---- Tahan transaksi (open bill) ----
     async holdSale(input: HoldSaleInput): Promise<string> {
       if (!input.items.length) throw new Error("Keranjang kosong");
-      const totals = calcTotals(input.items);
+      const orderDiscount = Math.max(0, Math.round(input.orderDiscount ?? 0));
+      const totals = calcTotals(input.items, orderDiscount);
       const id = uid();
       db.heldSales.push({
         id,
@@ -174,6 +175,7 @@ export function createMockSalesRepo({ db, variantStockOf }: MockSalesContext): S
         data: JSON.stringify({
           lines: input.items,
           groupId: input.groupId,
+          orderDiscount,
           note: input.note ?? null,
         }),
       });
@@ -199,6 +201,7 @@ export function createMockSalesRepo({ db, variantStockOf }: MockSalesContext): S
       const p = JSON.parse(h.data) as Partial<HeldSaleData>;
       return {
         groupId: p.groupId ?? "",
+        orderDiscount: Math.max(0, Math.round(p.orderDiscount ?? 0)),
         note: p.note ?? null,
         lines: (p.lines ?? []) as CartLine[],
       };

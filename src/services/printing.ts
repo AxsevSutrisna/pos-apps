@@ -1,6 +1,19 @@
 import { isTauri } from "@/data/repo";
-import { DEFAULT_RECEIPT_CONFIG, type PrinterConfig, type ReceiptConfig } from "@/domain/types";
-import { receiptRows, type ReceiptData } from "@/domain/receipt";
+import {
+  DEFAULT_PRINT_PREFS,
+  DEFAULT_RECEIPT_CONFIG,
+  type PrinterConfig,
+  type PrintPrefs,
+  type ReceiptConfig,
+} from "@/domain/types";
+import {
+  formatReceiptText,
+  formatZReportRows,
+  formatZReportText,
+  receiptRows,
+  type ReceiptData,
+  type ZReportData,
+} from "@/domain/receipt";
 
 const ESC = 0x1b;
 const GS = 0x1d;
@@ -97,6 +110,27 @@ async function buildBytes(
   return bytes;
 }
 
+async function sendThermalBytes(
+  printer: PrinterConfig | null,
+  oneCopyBytes: number[],
+  copies = 1,
+): Promise<void> {
+  if (!printer || !printer.host.trim()) {
+    throw new Error("Printer belum dikonfigurasi (Pengaturan → Printer).");
+  }
+  if (!isTauri()) {
+    throw new Error("Cetak hanya tersedia di aplikasi desktop.");
+  }
+  const n = Math.min(3, Math.max(1, Math.round(copies)));
+  const bytes = n === 1 ? oneCopyBytes : Array.from({ length: n }).flatMap(() => oneCopyBytes);
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("print_receipt", {
+    host: printer.host.trim(),
+    port: printer.port || 9100,
+    data: bytes,
+  });
+}
+
 /**
  * Cetak struk ke printer thermal. Frontend menyusun byte ESC/POS, lalu command
  * Rust `print_receipt` yang mengirimnya via TCP. Hanya berfungsi di aplikasi
@@ -108,21 +142,24 @@ export async function printReceipt(
   config: ReceiptConfig = DEFAULT_RECEIPT_CONFIG,
   copies = 1,
 ): Promise<void> {
-  if (!printer || !printer.host.trim()) {
-    throw new Error("Printer belum dikonfigurasi (Pengaturan → Printer).");
+  const one = await buildBytes(data, config, printer?.openDrawer ?? false);
+  await sendThermalBytes(printer, one, copies);
+}
+
+/** Cetak baris teks polos (mis. Laporan Z) ke printer thermal ESC/POS. */
+export async function printPlainLines(
+  lines: string[],
+  printer: PrinterConfig | null,
+  opts?: { openDrawer?: boolean; copies?: number },
+): Promise<void> {
+  const bytes: number[] = [ESC, 0x40];
+  for (const ln of lines) {
+    for (let i = 0; i < ln.length; i++) bytes.push(ln.charCodeAt(i) & 0xff);
+    bytes.push(LF);
   }
-  if (!isTauri()) {
-    throw new Error("Cetak hanya tersedia di aplikasi desktop.");
-  }
-  const one = await buildBytes(data, config, printer.openDrawer);
-  const n = Math.min(3, Math.max(1, Math.round(copies)));
-  const bytes = n === 1 ? one : Array.from({ length: n }).flatMap(() => one);
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("print_receipt", {
-    host: printer.host.trim(),
-    port: printer.port || 9100,
-    data: bytes,
-  });
+  bytes.push(LF, LF, LF, GS, 0x56, 0x00);
+  if (opts?.openDrawer) bytes.push(ESC, 0x70, 0x00, 0x19, 0xfa);
+  await sendThermalBytes(printer, bytes, opts?.copies ?? 1);
 }
 
 /**
@@ -147,4 +184,67 @@ export function printReceiptSystem(text: string): void {
   window.print();
   // Jaring pengaman bila event afterprint tak terpicu.
   window.setTimeout(cleanup, 3000);
+}
+
+/**
+ * Jalankan pencetakan struk sesuai `printPrefs` (thermal / dialog sistem / tanpa cetak).
+ * Dipakai bersama oleh layar Kasir dan Cetak Ulang di Riwayat Transaksi.
+ */
+export async function printReceiptWithPrefs(
+  data: ReceiptData,
+  opts: {
+    printer: PrinterConfig | null;
+    receiptConfig?: ReceiptConfig;
+    printPrefs?: PrintPrefs;
+  },
+): Promise<{ status: "printed" | "system" | "skipped" | "error"; note: string | null }> {
+  const prefs = opts.printPrefs ?? DEFAULT_PRINT_PREFS;
+  const cfg = opts.receiptConfig ?? DEFAULT_RECEIPT_CONFIG;
+  if (prefs.method === "none") return { status: "skipped", note: null };
+  if (prefs.method === "system") {
+    printReceiptSystem(formatReceiptText(data, cfg));
+    return { status: "system", note: "Dialog cetak dibuka." };
+  }
+  if (!opts.printer || !opts.printer.host.trim()) {
+    return { status: "error", note: "Printer thermal belum diatur (Pengaturan)." };
+  }
+  try {
+    await printReceipt(data, opts.printer, cfg, prefs.copies);
+    return { status: "printed", note: "Struk tercetak." };
+  } catch (err) {
+    return {
+      status: "error",
+      note: err instanceof Error ? err.message : "Gagal mencetak struk.",
+    };
+  }
+}
+
+/** Cetak Laporan Z (rekap shift) sesuai preferensi cetak (thermal / sistem). */
+export async function printZReportWithPrefs(
+  data: ZReportData,
+  opts: {
+    printer: PrinterConfig | null;
+    receiptConfig?: ReceiptConfig;
+    printPrefs?: PrintPrefs;
+  },
+): Promise<{ status: "printed" | "system" | "skipped" | "error"; note: string | null }> {
+  const prefs = opts.printPrefs ?? DEFAULT_PRINT_PREFS;
+  const width = (opts.receiptConfig ?? DEFAULT_RECEIPT_CONFIG).paperWidth;
+  if (prefs.method === "none") return { status: "skipped", note: null };
+  if (prefs.method === "system") {
+    printReceiptSystem(formatZReportText(data, width));
+    return { status: "system", note: "Dialog cetak dibuka." };
+  }
+  if (!opts.printer || !opts.printer.host.trim()) {
+    return { status: "error", note: "Printer thermal belum diatur (Pengaturan)." };
+  }
+  try {
+    await printPlainLines(formatZReportRows(data, width), opts.printer, { copies: 1 });
+    return { status: "printed", note: "Laporan Z tercetak." };
+  } catch (err) {
+    return {
+      status: "error",
+      note: err instanceof Error ? err.message : "Gagal mencetak Laporan Z.",
+    };
+  }
 }

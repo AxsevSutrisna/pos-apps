@@ -6,6 +6,8 @@
 import {
   DEFAULT_RECEIPT_CONFIG,
   normalizeSectionOrder,
+  type CashSessionSummary,
+  type PayMethod,
   type ReceiptConfig,
   type ReceiptSectionKey,
 } from "./types";
@@ -31,6 +33,7 @@ export interface ReceiptData {
   paid: number;
   change: number;
   footer?: string; // bila diisi → menimpa footerText config (mis. struk uji)
+  isCopy?: boolean; // true saat cetak ulang dari riwayat → tampilkan penanda salinan
 }
 
 /** Satu baris teks, atau penanda tempat logo dicetak. */
@@ -76,6 +79,7 @@ function sectionLines(
       return out;
     }
     case "info": {
+      if (d.isCopy) out.push(center("*** SALINAN STRUK ***", W));
       if (config.show.number) out.push(trunc(`${L.number}: ${d.number}`, W));
       if (config.show.dateTime) out.push(trunc(`${L.dateTime}: ${d.at.toLocaleString("id-ID")}`, W));
       if (config.show.cashier && d.cashier) out.push(trunc(`${L.cashier}: ${d.cashier}`, W));
@@ -150,4 +154,76 @@ export function formatReceiptText(
   return receiptRows(d, config)
     .filter((r): r is string => typeof r === "string")
     .join("\n");
+}
+
+export interface ZReportData {
+  store: { name: string; address?: string; phone?: string };
+  summary: CashSessionSummary;
+}
+
+const Z_METHOD_LABEL: Record<PayMethod, string> = {
+  CASH: "Tunai",
+  QRIS: "QRIS",
+  CARD: "Kartu",
+};
+
+/** Susun baris Laporan Z (rekap shift kas) sesuai lebar kertas thermal (32 atau 48 kolom). */
+export function formatZReportRows(
+  data: ZReportData,
+  paperWidth: 32 | 48 = 32,
+): string[] {
+  const W = paperWidth;
+  const divider = "-".repeat(W);
+  const { store, summary } = data;
+  const s = summary.session;
+  const fmtAt = (iso: string) => new Date(iso).toLocaleString("id-ID");
+
+  const out: string[] = [center(store.name, W)];
+  if (store.address) out.push(center(store.address, W));
+  if (store.phone) out.push(center(store.phone, W));
+  out.push(divider);
+  out.push(center("LAPORAN Z / REKAP SHIFT", W));
+  out.push(divider);
+
+  out.push(trunc(`Status: ${s.status === "CLOSED" ? "DITUTUP" : "TERBUKA"}`, W));
+  out.push(trunc(`Buka  : ${fmtAt(s.openedAt)}`, W));
+  if (s.openedByName) out.push(trunc(`Kasir : ${s.openedByName}`, W));
+  if (s.closedAt) out.push(trunc(`Tutup : ${fmtAt(s.closedAt)}`, W));
+  if (s.closedByName) out.push(trunc(`Oleh  : ${s.closedByName}`, W));
+
+  out.push(divider);
+  out.push(leftRight("Transaksi", String(summary.salesCount), W));
+  for (const m of summary.byMethod) {
+    out.push(leftRight(`${Z_METHOD_LABEL[m.method] ?? m.method} (${m.count}x)`, rp(m.amount), W));
+  }
+
+  out.push(divider);
+  out.push(leftRight("Kas awal", rp(s.openingFloat), W));
+  out.push(leftRight("Jual tunai", rp(summary.cashSales), W));
+  out.push(leftRight("Kas masuk", rp(summary.cashIn), W));
+  out.push(leftRight("Kas keluar", `-${rp(summary.cashOut)}`, W));
+  out.push(leftRight("Perkiraan", rp(summary.expectedCash), W));
+
+  if (s.status === "CLOSED" && s.countedCash != null) {
+    out.push(leftRight("Dihitung", rp(s.countedCash), W));
+    const v = summary.variance ?? s.countedCash - summary.expectedCash;
+    const vStr = v === 0 ? "0 (Pas)" : `${v > 0 ? "+" : "-"}${rp(Math.abs(v))}`;
+    out.push(leftRight("Selisih", vStr, W));
+  }
+
+  if (s.note) {
+    out.push(divider);
+    out.push(trunc(`Catatan: ${s.note}`, W));
+  }
+  out.push(divider);
+  out.push(trunc(`Cetak: ${new Date().toLocaleString("id-ID")}`, W));
+  return out;
+}
+
+/** Teks polos Laporan Z untuk pratinjau layar & dialog cetak sistem. */
+export function formatZReportText(
+  data: ZReportData,
+  paperWidth: 32 | 48 = 32,
+): string {
+  return formatZReportRows(data, paperWidth).join("\n");
 }

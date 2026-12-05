@@ -731,10 +731,29 @@ function VariantDialog({
     barcode: variant?.barcode ?? "",
     costPrice: variant ? String(variant.costPrice) : "",
     sellPrice: variant ? String(variant.sellPrice) : "",
+    taxPct: variant ? String(Math.round(variant.taxRate * 10000) / 100) : "",
     openingStock: "",
     minStock: variant ? String(variant.minStock) : "5",
   });
   const [isActive, setIsActive] = useState(variant?.isActive ?? true);
+
+  useEffect(() => {
+    if (isEdit) return;
+    let alive = true;
+    getRepo()
+      .then((r) => r.getTaxPrefs())
+      .then((tp) => {
+        if (alive && tp.enabled && tp.defaultRatePct > 0) {
+          setForm((f) => (f.taxPct === "" ? { ...f, taxPct: String(tp.defaultRatePct) } : f));
+        }
+      })
+      .catch(() => {
+        /* abaikan */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [isEdit]);
 
   const set = (k: keyof typeof form) => (v: string) =>
     setForm((f) => ({ ...f, [k]: v }));
@@ -752,6 +771,7 @@ function VariantDialog({
           sku: form.sku.trim() || null,
           costPrice: Number(form.costPrice) || 0,
           sellPrice: Number(form.sellPrice) || 0,
+          taxRate: Math.min(1, Math.max(0, (Number(form.taxPct) || 0) / 100)),
           isActive,
           minStock: Number(form.minStock) || 0,
         });
@@ -762,6 +782,7 @@ function VariantDialog({
           barcode: form.barcode || undefined,
           costPrice: Number(form.costPrice) || 0,
           sellPrice: Number(form.sellPrice) || 0,
+          taxRate: Math.min(1, Math.max(0, (Number(form.taxPct) || 0) / 100)),
           openingStock: Number(form.openingStock) || 0,
           minStock: form.minStock.trim() === "" ? undefined : Number(form.minStock) || 0,
         });
@@ -828,9 +849,19 @@ function VariantDialog({
             </Field>
           )}
         </div>
-        <Field label="Stok minimum (peringatan menipis)">
-          <Input value={form.minStock} onChange={set("minStock")} inputMode="numeric" />
-        </Field>
+        <div className="grid gap-3 grid-cols-2">
+          <Field label="Stok minimum (peringatan menipis)">
+            <Input value={form.minStock} onChange={set("minStock")} inputMode="numeric" />
+          </Field>
+          <Field label="Pajak (%)">
+            <Input
+              value={form.taxPct}
+              onChange={(v) => set("taxPct")(v.replace(/[^\d.]/g, ""))}
+              inputMode="decimal"
+              placeholder="0"
+            />
+          </Field>
+        </div>
         {isEdit && (
           <label className="flex cursor-pointer items-center gap-3 rounded-lg py-1.5 text-sm">
             <input

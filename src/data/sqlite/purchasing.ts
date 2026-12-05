@@ -148,10 +148,12 @@ export function createPurchasingRepo({ db }: SqliteContext): PurchasingSlice {
       const number = purchaseNumber(now, (cnt[0]?.c ?? 0) + 1);
       const purchaseId = uid();
       const userId = input.userId ?? null;
+      const warehouseId = input.warehouseId ?? DEFAULT_WAREHOUSE_ID;
 
       let total = 0;
       const itemRows: Record<string, unknown>[] = [];
       const movementRows: Record<string, unknown>[] = [];
+      const batchRows: Record<string, unknown>[] = [];
       for (const l of lines) {
         const factor = l.unitFactor || 1;
         const baseQty = l.qty * factor;
@@ -183,12 +185,25 @@ export function createPurchasingRepo({ db }: SqliteContext): PurchasingSlice {
           id: uid(),
           productId: run.productId,
           variantId: l.variantId,
-          warehouseId: DEFAULT_WAREHOUSE_ID,
+          warehouseId,
           qty: baseQty,
           ref: number,
           at: iso,
           userId,
         });
+        const batchNo = l.batchNo?.trim() || null;
+        const expiryDate = l.expiryDate || null;
+        if (batchNo || expiryDate) {
+          batchRows.push({
+            id: uid(),
+            variantId: l.variantId,
+            batchNo,
+            expiryDate,
+            qty: baseQty,
+            note: `Penerimaan ${number}`,
+            createdAt: iso,
+          });
+        }
       }
       const variantCosts = [...running.entries()].map(([variantId, r]) => ({
         variantId,
@@ -201,7 +216,7 @@ export function createPurchasingRepo({ db }: SqliteContext): PurchasingSlice {
             id: purchaseId,
             number,
             supplierId: input.supplierId ?? null,
-            warehouseId: DEFAULT_WAREHOUSE_ID,
+            warehouseId,
             at: iso,
             total,
             note: input.note ?? null,
@@ -211,6 +226,7 @@ export function createPurchasingRepo({ db }: SqliteContext): PurchasingSlice {
           items: itemRows,
           movements: movementRows,
           variantCosts,
+          batches: batchRows,
         },
       });
 

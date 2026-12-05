@@ -2,12 +2,17 @@ import { useEffect, useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import type { PayMethod, SalesReport } from "@/domain/types";
 import { formatRupiah } from "@/domain/format";
+import { downloadText, toCSV } from "@/domain/csv";
+import { buildSalesReportCsvRows } from "@/domain/report";
 import { ErrorState } from "@/components";
 
-const RANGES = [
-  { days: 1, label: "Hari ini" },
-  { days: 7, label: "7 hari" },
-  { days: 30, label: "30 hari" },
+type RangeKey = 1 | 7 | 30 | "custom";
+
+const RANGES: { key: RangeKey; label: string }[] = [
+  { key: 1, label: "Hari ini" },
+  { key: 7, label: "7 hari" },
+  { key: 30, label: "30 hari" },
+  { key: "custom", label: "Kustom" },
 ];
 
 const METHOD_LABEL: Record<PayMethod, string> = {
@@ -16,25 +21,62 @@ const METHOD_LABEL: Record<PayMethod, string> = {
   CARD: "Kartu",
 };
 
+function toDateInput(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function LaporanPage() {
-  const [days, setDays] = useState(7);
+  const [rangeKey, setRangeKey] = useState<RangeKey>(7);
+  const [fromDate, setFromDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 6);
+    return toDateInput(d);
+  });
+  const [toDate, setToDate] = useState(() => toDateInput(new Date()));
   const [report, setReport] = useState<SalesReport | null>(null);
   const [expenses, setExpenses] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
 
-  const { from, to } = useMemo(() => {
+  const dateInvalid = rangeKey === "custom" && (!fromDate || !toDate || fromDate > toDate);
+
+  const { from, to, fromStr, toStr } = useMemo(() => {
+    if (rangeKey === "custom" && fromDate && toDate && fromDate <= toDate) {
+      const start = new Date(`${fromDate}T00:00:00`);
+      const end = new Date(`${toDate}T23:59:59.999`);
+      return {
+        from: start.toISOString(),
+        to: end.toISOString(),
+        fromStr: fromDate,
+        toStr: toDate,
+      };
+    }
+    const days = typeof rangeKey === "number" ? rangeKey : 7;
     const now = new Date();
     const end = new Date(now);
     end.setHours(23, 59, 59, 999);
     const start = new Date(now);
     start.setDate(start.getDate() - (days - 1));
     start.setHours(0, 0, 0, 0);
-    return { from: start.toISOString(), to: end.toISOString() };
-  }, [days]);
+    return {
+      from: start.toISOString(),
+      to: end.toISOString(),
+      fromStr: toDateInput(start),
+      toStr: toDateInput(end),
+    };
+  }, [rangeKey, fromDate, toDate]);
 
   useEffect(() => {
+    if (dateInvalid) {
+      setLoading(false);
+      return;
+    }
     let alive = true;
     setLoading(true);
     setLoadError(null);
@@ -58,7 +100,21 @@ export function LaporanPage() {
     return () => {
       alive = false;
     };
-  }, [from, to, tick]);
+  }, [from, to, tick, dateInvalid]);
+
+  async function handleExportCsv() {
+    if (!report || report.salesCount === 0 || dateInvalid) return;
+    setExporting(true);
+    setExportErr(null);
+    try {
+      const rows = buildSalesReportCsvRows(report, expenses, fromStr, toStr);
+      await downloadText(`laporan-${fromStr}_${toStr}.csv`, toCSV(rows));
+    } catch (e) {
+      setExportErr(e instanceof Error ? e.message : "Gagal mengekspor CSV");
+    } finally {
+      setExporting(false);
+    }
+  }
 
   return (
     <div className="min-h-full">
@@ -70,25 +126,73 @@ export function LaporanPage() {
       <div className="space-y-4 px-6 py-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-ink-muted">
-            Rentang: {RANGES.find((r) => r.days === days)?.label}
+            Rentang:{" "}
+            {rangeKey === "custom"
+              ? `${fromDate} s.d. ${toDate}`
+              : RANGES.find((r) => r.key === rangeKey)?.label}
           </p>
-          <div className="flex gap-1 rounded-lg bg-subtle p-1">
-            {RANGES.map((r) => (
-              <button
-                key={r.days}
-                onClick={() => setDays(r.days)}
-                className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
-                  days === r.days
-                    ? "bg-card text-brand-600 shadow-card dark:text-brand-400"
-                    : "text-ink-muted hover:text-ink"
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex gap-1 rounded-lg bg-subtle p-1">
+              {RANGES.map((r) => (
+                <button
+                  key={String(r.key)}
+                  onClick={() => setRangeKey(r.key)}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
+                    rangeKey === r.key
+                      ? "bg-card text-brand-600 shadow-card dark:text-brand-400"
+                      : "text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={exporting || loading || dateInvalid || !report || report.salesCount === 0}
+              className="rounded-xl border border-line bg-card px-3.5 py-2 text-sm font-semibold text-ink transition hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {exporting ? "Mengekspor…" : "Ekspor CSV"}
+            </button>
           </div>
         </div>
-        {loadError ? (
+        {rangeKey === "custom" && (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card px-4 py-3">
+            <label className="flex items-center gap-2 text-sm text-ink-muted">
+              <span>Dari</span>
+              <input
+                type="date"
+                value={fromDate}
+                max={toDate || undefined}
+                onChange={(e) => setFromDate(e.target.value)}
+                aria-label="Tanggal awal"
+                className="rounded-lg border border-line bg-subtle px-2.5 py-1.5 text-sm text-ink outline-none focus:border-brand-500 focus:bg-card"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-ink-muted">
+              <span>Sampai</span>
+              <input
+                type="date"
+                value={toDate}
+                min={fromDate || undefined}
+                onChange={(e) => setToDate(e.target.value)}
+                aria-label="Tanggal akhir"
+                className="rounded-lg border border-line bg-subtle px-2.5 py-1.5 text-sm text-ink outline-none focus:border-brand-500 focus:bg-card"
+              />
+            </label>
+          </div>
+        )}
+        {exportErr && (
+          <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
+            {exportErr}
+          </p>
+        )}
+        {dateInvalid ? (
+          <div role="alert" className="rounded-2xl border border-dashed border-red-300 bg-red-50/60 p-8 text-center text-sm font-medium text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+            Tanggal awal tidak boleh lebih besar dari tanggal akhir.
+          </div>
+        ) : loadError ? (
           <ErrorState
             message={loadError}
             onRetry={() => setTick((t) => t + 1)}
@@ -186,7 +290,7 @@ function NetProfitCard({ gross, expenses }: { gross: number; expenses: number })
 function DailyChart({ daily }: { daily: SalesReport["daily"] }) {
   const max = Math.max(1, ...daily.map((d) => d.revenue));
   const CH = 168; // tinggi area plot (px)
-  const labelEvery = daily.length <= 7 ? 1 : daily.length <= 14 ? 2 : 5;
+  const labelEvery = daily.length <= 7 ? 1 : daily.length <= 14 ? 2 : Math.ceil(daily.length / 8);
 
   const fmtDay = (key: string) => {
     const d = new Date(key + "T00:00:00");

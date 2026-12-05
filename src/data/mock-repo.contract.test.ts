@@ -194,17 +194,35 @@ describe("Repo contract / penjualan", () => {
     expect((await repo.findVariantByCode(barcode))?.stock).toBe(9);
   });
 
-  it("tahan transaksi (hold) lalu panggil kembali", async () => {
-    const { variant } = await seedVariant();
+  it("tahan transaksi (hold) lalu panggil kembali (termasuk orderDiscount)", async () => {
+    const { variant } = await seedVariant({ sell: 10_000 });
     const id = await repo.holdSale({
       label: "Meja 1",
       groupId: "grp-umum",
-      items: [newLine(variant, 1)],
+      orderDiscount: 2_500,
+      items: [newLine(variant, 2)],
     });
-    expect((await repo.listHeldSales()).some((h) => h.id === id)).toBe(true);
-    expect((await repo.getHeldSale(id))?.lines).toHaveLength(1);
+    const list = await repo.listHeldSales();
+    const row = list.find((h) => h.id === id);
+    expect(row?.total).toBe(17_500);
+    const held = await repo.getHeldSale(id);
+    expect(held?.lines).toHaveLength(1);
+    expect(held?.orderDiscount).toBe(2_500);
     await repo.deleteHeldSale(id);
     expect(await repo.getHeldSale(id)).toBeNull();
+  });
+
+  it("createSale menghitung orderDiscount dengan benar", async () => {
+    const { variant } = await seedVariant({ stock: 10, sell: 15_000 });
+    const sale = await repo.createSale({
+      items: [newLine(variant, 2)],
+      orderDiscount: 5_000,
+      payments: [{ method: "CASH", amount: 30_000 }],
+    });
+    expect(sale.subtotal).toBe(30_000);
+    expect(sale.discount).toBe(5_000);
+    expect(sale.total).toBe(25_000);
+    expect(sale.change).toBe(5_000);
   });
 
   it("createSale menolak keranjang kosong", async () => {
@@ -347,6 +365,34 @@ describe("Repo contract / batch, pengaturan, laporan", () => {
     await repo.setPrinterConfig({ host: "127.0.0.1", port: 9100, type: "EPSON", openDrawer: true });
     expect((await repo.getPrinterConfig())?.host).toBe("127.0.0.1");
     expect((await repo.getReceiptConfig()).paperWidth).toBe(32);
+  });
+
+  it("pengaturan pajak & shift tersimpan dan taxRate varian diteruskan", async () => {
+    await repo.setTaxPrefs({ enabled: true, defaultRatePct: 11, label: "PPN" });
+    expect(await repo.getTaxPrefs()).toEqual({ enabled: true, defaultRatePct: 11, label: "PPN" });
+    await repo.setShiftPrefs({ requireOpenShift: true });
+    expect(await repo.getShiftPrefs()).toEqual({ requireOpenShift: true });
+
+    const bc = uniq("TAX");
+    const pid = await repo.createProductWithVariants({
+      name: uniq("KenaPajak"),
+      variants: [
+        { name: "Default", barcode: bc, costPrice: 5_000, sellPrice: 10_000, taxRate: 0.11 },
+      ],
+    });
+    const v1 = await repo.findVariantByCode(bc);
+    expect(v1?.taxRate).toBeCloseTo(0.11);
+    await repo.updateVariant({ id: v1!.id, taxRate: 0.05 });
+    expect((await repo.findVariantByCode(bc))?.taxRate).toBeCloseTo(0.05);
+    const bc2 = uniq("TAX2");
+    await repo.createVariant(pid, {
+      name: "V2",
+      barcode: bc2,
+      costPrice: 5_000,
+      sellPrice: 12_000,
+      taxRate: 0.1,
+    });
+    expect((await repo.findVariantByCode(bc2))?.taxRate).toBeCloseTo(0.1);
   });
 
   it("laporan menambah revenue & jumlah transaksi setelah penjualan", async () => {

@@ -49,18 +49,19 @@ export function createSalesRepo({ db }: SqliteContext): SalesSlice {
         need.set(l.variantId, e);
       }
 
-      // HPP (snapshot) + stok tersedia PER VARIAN — 1 query.
+      const warehouseId = input.warehouseId ?? DEFAULT_WAREHOUSE_ID;
+      // HPP (snapshot) + stok tersedia PER VARIAN di gudang aktif — 1 query.
       const ids = [...need.keys()];
-      const ph = ids.map((_, i) => `$${i + 1}`).join(", ");
+      const ph = ids.map((_, i) => `$${i + 2}`).join(", ");
       const infoRows = await db.select<
         { id: string; productId: string; costPrice: number; stock: number }[]
       >(
         `SELECT v.id, v.productId, v.costPrice, COALESCE(SUM(m.qty), 0) AS stock
          FROM ProductVariant v
-         LEFT JOIN StockMovement m ON m.variantId = v.id
+         LEFT JOIN StockMovement m ON m.variantId = v.id AND m.warehouseId = $1
          WHERE v.id IN (${ph})
          GROUP BY v.id, v.productId, v.costPrice`,
-        ids,
+        [warehouseId, ...ids],
       );
       const info = new Map(infoRows.map((r) => [r.id, r]));
 
@@ -152,7 +153,7 @@ export function createSalesRepo({ db }: SqliteContext): SalesSlice {
           id: uid(),
           productId: row.productId,
           variantId: l.variantId,
-          warehouseId: DEFAULT_WAREHOUSE_ID,
+          warehouseId,
           type: "SALE",
           qty: -(l.qty * factor), // kurangi stok dalam satuan dasar
           ref: number,
@@ -225,12 +226,14 @@ export function createSalesRepo({ db }: SqliteContext): SalesSlice {
     // ---- Tahan transaksi (open bill) ----
     async holdSale(input: HoldSaleInput): Promise<string> {
       if (!input.items.length) throw new Error("Keranjang kosong");
-      const totals = calcTotals(input.items);
+      const orderDiscount = Math.max(0, Math.round(input.orderDiscount ?? 0));
+      const totals = calcTotals(input.items, orderDiscount);
       const id = uid();
       const itemCount = input.items.reduce((s, l) => s + l.qty, 0);
       const data = JSON.stringify({
         lines: input.items,
         groupId: input.groupId,
+        orderDiscount,
         note: input.note ?? null,
       });
       await db.execute(
@@ -255,6 +258,7 @@ export function createSalesRepo({ db }: SqliteContext): SalesSlice {
       const parsed = JSON.parse(rows[0].data) as Partial<HeldSaleData>;
       return {
         groupId: parsed.groupId ?? "",
+        orderDiscount: Math.max(0, Math.round(parsed.orderDiscount ?? 0)),
         note: parsed.note ?? null,
         lines: (parsed.lines ?? []) as CartLine[],
       };

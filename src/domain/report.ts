@@ -117,3 +117,41 @@ export function buildSalesReport(
     recent,
   };
 }
+
+const PAY_METHOD_LABEL: Record<PayMethod, string> = {
+  CASH: "Tunai",
+  QRIS: "QRIS",
+  CARD: "Kartu",
+};
+
+/** Susun baris CSV laporan penjualan (ringkasan, metode bayar, harian, produk). FUNGSI MURNI. */
+export function buildSalesReportCsvRows(
+  report: SalesReport,
+  expenses: number,
+  fromDate: string,
+  toDate: string,
+): (string | number)[][] {
+  const netProfit = report.estProfit - expenses;
+  const rows: (string | number)[][] = [
+    ["RINGKASAN PERIODE", `${fromDate} s.d. ${toDate}`],
+    ["Jumlah Transaksi", report.salesCount],
+    ["Omzet (Rp)", report.revenue],
+    ["Item Terjual (Satuan Dasar)", report.itemsSold],
+    ["Estimasi Laba Kotor (Rp)", report.estProfit],
+    ["Pengeluaran (Rp)", expenses],
+    ["Estimasi Laba Bersih (Rp)", netProfit],
+    [],
+    ["METODE PEMBAYARAN", "Transaksi", "Nominal (Rp)"],
+    ...report.byMethod
+      .slice()
+      .sort((a, b) => b.amount - a.amount)
+      .map((m) => [PAY_METHOD_LABEL[m.method] ?? m.method, m.count, m.amount]),
+    [],
+    ["PENJUALAN HARIAN", "Transaksi", "Omzet (Rp)"],
+    ...report.daily.map((d) => [d.date, d.count, d.revenue]),
+    [],
+    ["PENJUALAN PER PRODUK", "Qty Terjual (Dasar)", "Omzet (Rp)"],
+    ...report.productSales.map((p) => [p.name, p.qty, p.revenue]),
+  ];
+  return rows;
+}

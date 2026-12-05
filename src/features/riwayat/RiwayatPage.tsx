@@ -2,12 +2,20 @@ import { useEffect, useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAuth } from "@/app/auth";
 import { formatRupiah } from "@/domain/format";
+import { formatReceiptText, type ReceiptData } from "@/domain/receipt";
+import { printReceiptSystem, printReceiptWithPrefs } from "@/services/printing";
 import { ErrorState, Field, Input, Modal, ModalFooter } from "@/components";
-import type {
-  PayMethod,
-  SaleDetail,
-  SaleListRow,
-  SaleStatus,
+import {
+  DEFAULT_PRINT_PREFS,
+  DEFAULT_RECEIPT_CONFIG,
+  type PayMethod,
+  type PrinterConfig,
+  type PrintPrefs,
+  type ReceiptConfig,
+  type SaleDetail,
+  type SaleListRow,
+  type SaleStatus,
+  type StoreInfo,
 } from "@/domain/types";
 
 const RANGES = [
@@ -194,10 +202,19 @@ function SaleDetailDialog({
 }) {
   const { user } = useAuth();
   const [detail, setDetail] = useState<SaleDetail | null>(null);
+  const [printEnv, setPrintEnv] = useState<{
+    store: StoreInfo;
+    printer: PrinterConfig | null;
+    receiptCfg: ReceiptConfig;
+    printPrefs: PrintPrefs;
+  } | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [mode, setMode] = useState<DialogMode>("view");
   const [busy, setBusy] = useState(false);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const [printBusy, setPrintBusy] = useState(false);
+  const [printStatus, setPrintStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showReceiptPreview, setShowReceiptPreview] = useState(false);
 
   // Form retur
   const [retQty, setRetQty] = useState<Record<string, number>>({});
@@ -207,9 +224,18 @@ function SaleDetailDialog({
   useEffect(() => {
     let alive = true;
     getRepo()
-      .then((r) => r.getSaleDetail(saleId))
-      .then((d) => {
-        if (alive) setDetail(d);
+      .then(async (r) => {
+        const [d, store, printer, receiptCfg, printPrefs] = await Promise.all([
+          r.getSaleDetail(saleId),
+          r.getStore(),
+          r.getPrinterConfig(),
+          r.getReceiptConfig(),
+          r.getPrintPrefs(),
+        ]);
+        if (alive) {
+          setDetail(d);
+          setPrintEnv({ store, printer, receiptCfg, printPrefs });
+        }
       })
       .catch((e) => {
         if (alive) setLoadErr(e instanceof Error ? e.message : "Gagal memuat detail");
@@ -218,6 +244,71 @@ function SaleDetailDialog({
       alive = false;
     };
   }, [saleId]);
+
+  const receiptData = useMemo<ReceiptData | null>(() => {
+    if (!detail) return null;
+    return {
+      store: printEnv?.store ?? { name: "Toko" },
+      number: detail.number,
+      at: new Date(detail.at),
+      cashier: detail.cashierName ?? undefined,
+      items: detail.items.map((it) => ({
+        name: it.name,
+        qty: it.qty,
+        price: it.price,
+        lineTotal: it.lineTotal,
+      })),
+      subtotal: detail.subtotal,
+      discount: detail.discount,
+      tax: detail.tax,
+      total: detail.total,
+      payments: detail.payments,
+      paid: detail.paid,
+      change: detail.change,
+      isCopy: true,
+    };
+  }, [detail, printEnv]);
+
+  const receiptText = useMemo(() => {
+    if (!receiptData) return "";
+    return formatReceiptText(receiptData, printEnv?.receiptCfg ?? DEFAULT_RECEIPT_CONFIG);
+  }, [receiptData, printEnv]);
+
+  async function doReprint() {
+    if (!receiptData) return;
+    const prefs = printEnv?.printPrefs ?? DEFAULT_PRINT_PREFS;
+    setPrintStatus(null);
+    if (prefs.method === "none") {
+      setShowReceiptPreview(true);
+      setPrintStatus({
+        ok: true,
+        text: "Mode cetak diatur 'Tanpa cetak'. Gunakan pratinjau atau dialog sistem di bawah.",
+      });
+      return;
+    }
+    setPrintBusy(true);
+    try {
+      const res = await printReceiptWithPrefs(receiptData, {
+        printer: printEnv?.printer ?? null,
+        receiptConfig: printEnv?.receiptCfg,
+        printPrefs: prefs,
+      });
+      if (res.status === "error") {
+        setShowReceiptPreview(true);
+        setPrintStatus({
+          ok: false,
+          text: res.note ?? "Gagal mencetak struk.",
+        });
+      } else {
+        setPrintStatus({
+          ok: true,
+          text: res.status === "printed" ? "Struk salinan tercetak." : res.note ?? "Dialog cetak dibuka.",
+        });
+      }
+    } finally {
+      setPrintBusy(false);
+    }
+  }
 
   const returnable = useMemo(
     () => (detail ? detail.items.filter((it) => it.qty - it.returnedQty > 0) : []),
@@ -493,8 +584,59 @@ function SaleDetailDialog({
         <p className="mt-3 rounded-lg bg-subtle px-3 py-2 text-xs text-ink-muted">{detail.note}</p>
       )}
 
+      {detail.status !== "HELD" && (
+        <div className="mt-4 space-y-2 border-t border-line pt-4">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={doReprint}
+              disabled={printBusy}
+              className="flex-1 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700 disabled:opacity-50"
+            >
+              {printBusy ? "Mencetak…" : "Cetak Ulang Struk"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowReceiptPreview((v) => !v)}
+              className="rounded-xl border border-line px-3.5 py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+            >
+              {showReceiptPreview ? "Tutup pratinjau" : "Pratinjau"}
+            </button>
+          </div>
+          {printStatus && (
+            <p
+              role={printStatus.ok ? "status" : "alert"}
+              className={`rounded-lg px-3 py-2 text-xs font-medium ${
+                printStatus.ok
+                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300"
+              }`}
+            >
+              {printStatus.text}
+            </p>
+          )}
+          {showReceiptPreview && receiptText && (
+            <div className="rounded-xl border border-line bg-subtle p-3">
+              <pre className="max-h-56 overflow-auto whitespace-pre font-mono text-xs leading-relaxed text-ink">
+                {receiptText}
+              </pre>
+              <button
+                type="button"
+                onClick={() => {
+                  printReceiptSystem(receiptText);
+                  setPrintStatus({ ok: true, text: "Dialog cetak dibuka." });
+                }}
+                className="mt-2 w-full rounded-lg border border-line bg-card py-2 text-xs font-semibold text-ink transition hover:bg-app"
+              >
+                Cetak via dialog sistem
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {canModify ? (
-        <div className="mt-5 flex gap-2">
+        <div className="mt-3 flex gap-2">
           <button
             type="button"
             onClick={() => {
