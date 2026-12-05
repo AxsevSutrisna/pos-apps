@@ -3,9 +3,12 @@
 
 export interface CartLine {
   productId: string;
+  variantId: string; // varian yang dijual (unit stok sebenarnya)
   name: string;
-  price: number; // harga satuan (Rupiah)
-  qty: number;
+  price: number; // harga per satuan TERJUAL (Rupiah)
+  qty: number; // jumlah dalam satuan terjual
+  unitName: string; // satuan terjual (mis. "pcs", "karton")
+  unitFactor: number; // satuan dasar per 1 satuan terjual (≥1)
   discount?: number; // diskon total untuk baris ini (Rupiah)
   taxRate?: number; // 0.11 = 11%
 }

@@ -4,14 +4,43 @@
 
 import type { CartLine } from "@/domain/cart";
 import type {
+  AdjustmentRow,
+  Barcode,
+  CashMovementType,
+  CashSession,
+  CashSessionSummary,
+  Category,
+  Customer,
+  CustomerGroup,
+  CustomerRow,
+  ExpenseRow,
+  HeldSaleRow,
   PayMethod,
+  ReceivablePaymentRow,
+  ReceivableRow,
+  ReceivableStatus,
+  StockBatchRow,
+  Permission,
   PrinterConfig,
-  Product,
-  ProductRow,
+  PrintPrefs,
+  ProductWithVariants,
+  PurchaseOrderDetail,
+  PurchaseOrderRow,
+  PurchaseRow,
+  ReceiptConfig,
+  Role,
   Sale,
+  SaleDetail,
+  SaleListRow,
   SalesReport,
+  StockLedgerRow,
+  StockOpnameRow,
+  StockTransferRow,
   StoreInfo,
+  Supplier,
   User,
+  VariantRow,
+  Warehouse,
 } from "@/domain/types";
 
 export interface NewProductInput {
@@ -23,11 +52,108 @@ export interface NewProductInput {
   sellPrice: number;
   barcode?: string;
   openingStock?: number;
+  minStock?: number;
+}
+
+/** Perubahan produk induk (field yang di-undefined tidak diubah). */
+export interface UpdateProductInput {
+  id: string;
+  name?: string;
+  categoryId?: string | null; // null = tanpa kategori
+  unit?: string;
+  isActive?: boolean;
+}
+
+/** Spesifikasi satu varian untuk pembuatan produk sekaligus (form detail/generator). */
+export interface NewVariantSpec {
+  name: string;
+  sku?: string;
+  barcode?: string;
+  costPrice: number;
+  sellPrice: number;
+  openingStock?: number;
+  minStock?: number;
+}
+
+/** Buat produk + beberapa varian sekaligus (tanpa memaksa varian "Default"). */
+export interface CreateProductFullInput {
+  name: string;
+  categoryName?: string;
+  unit?: string;
+  variants: NewVariantSpec[]; // minimal 1
+}
+
+/** Varian baru di bawah sebuah produk. */
+export interface NewVariantInput {
+  name: string;
+  sku?: string;
+  barcode?: string;
+  costPrice: number;
+  sellPrice: number;
+  openingStock?: number;
+  minStock?: number;
+}
+
+/** Perubahan varian (field yang di-undefined tidak diubah). */
+export interface UpdateVariantInput {
+  id: string;
+  name?: string;
+  sku?: string | null;
+  barcode?: string | null;
+  costPrice?: number;
+  sellPrice?: number;
+  isActive?: boolean;
+  minStock?: number;
 }
 
 export interface PaymentInput {
   method: PayMethod;
   amount: number;
+}
+
+/** Satu baris penerimaan barang (dalam satuan beli yang dipilih). */
+export interface PurchaseLineInput {
+  variantId: string;
+  qty: number; // dalam satuan beli
+  unitName: string;
+  unitFactor: number; // satuan dasar per 1 satuan beli
+  unitCost: number; // harga beli per satuan beli
+}
+
+export interface CreatePurchaseInput {
+  supplierId?: string | null;
+  note?: string;
+  userId?: string;
+  purchaseOrderId?: string | null; // bila penerimaan berasal dari sebuah PO
+  items: PurchaseLineInput[];
+}
+
+/** Satu baris hitung fisik stok opname (dalam satuan dasar). */
+export interface OpnameLineInput {
+  variantId: string;
+  countedQty: number;
+}
+
+export interface PostOpnameInput {
+  note?: string;
+  userId?: string;
+  items: OpnameLineInput[];
+}
+
+/** Satu baris transfer antar gudang (satuan pindah). */
+export interface TransferLineInput {
+  variantId: string;
+  qty: number;
+  unitName: string;
+  unitFactor: number;
+}
+
+export interface CreateTransferInput {
+  fromWarehouseId: string;
+  toWarehouseId: string;
+  note?: string;
+  userId?: string;
+  items: TransferLineInput[];
 }
 
 export interface CreateSaleInput {
@@ -36,6 +162,92 @@ export interface CreateSaleInput {
   payments: PaymentInput[];
   cashierId?: string;
   note?: string;
+  customerId?: string | null; // bila diisi & pembayaran < total → sisanya jadi piutang
+}
+
+/** Tahan keranjang (open bill) — disimpan utuh untuk dipanggil lagi nanti. */
+export interface HoldSaleInput {
+  label?: string | null; // nama pelanggan/meja (opsional)
+  groupId: string; // tingkat harga aktif saat ditahan
+  note?: string | null;
+  cashierId?: string | null;
+  items: CartLine[];
+}
+
+/** Data keranjang yang dikembalikan saat memanggil transaksi tertahan. */
+export interface HeldSaleData {
+  groupId: string;
+  note: string | null;
+  lines: CartLine[];
+}
+
+/** Satu baris retur penjualan (sebagian item dari nota asal). */
+export interface SaleReturnLineInput {
+  saleItemId: string; // id SaleItem pada nota asal
+  qty: number; // qty yang diretur (> 0, dalam satuan terjual)
+}
+
+export interface CreateSaleReturnInput {
+  originalSaleId: string;
+  items: SaleReturnLineInput[];
+  method: PayMethod; // metode pengembalian dana
+  reason?: string;
+  cashierId?: string | null;
+}
+
+// --- Shift / sesi kas ---
+export interface OpenCashSessionInput {
+  openingFloat: number;
+  userId?: string | null;
+  note?: string | null;
+}
+export interface AddCashMovementInput {
+  type: CashMovementType;
+  amount: number;
+  note?: string | null;
+  userId?: string | null;
+}
+export interface CloseCashSessionInput {
+  countedCash: number;
+  note?: string | null;
+  userId?: string | null;
+}
+
+// --- Pelanggan / piutang / pengeluaran ---
+export interface NewCustomerInput {
+  name: string;
+  phone?: string | null;
+  address?: string | null;
+  note?: string | null;
+}
+export interface UpdateCustomerInput {
+  id: string;
+  name?: string;
+  phone?: string | null;
+  address?: string | null;
+  note?: string | null;
+  isActive?: boolean;
+}
+export interface PayReceivableInput {
+  receivableId: string;
+  amount: number;
+  method: PayMethod;
+  userId?: string | null;
+  note?: string | null;
+}
+export interface NewExpenseInput {
+  amount: number;
+  category?: string | null;
+  note?: string | null;
+  at?: string;
+  userId?: string | null;
+}
+export interface NewBatchInput {
+  variantId: string;
+  batchNo?: string | null;
+  expiryDate?: string | null; // YYYY-MM-DD
+  qty: number;
+  note?: string | null;
 }
 
 export interface SaleWithItems extends Sale {
@@ -48,35 +260,178 @@ export interface SaleWithItems extends Sale {
   paymentList: { method: PayMethod; amount: number }[];
 }
 
+// ---- RBAC ----
+
+export interface RoleWithPermissions extends Role {
+  permissions: string[]; // key permission
+}
+
+export interface SaveRoleInput {
+  name: string;
+  permissions: string[];
+}
+
+export interface NewUserInput {
+  name: string;
+  username: string;
+  pin: string;
+  roleId: string;
+}
+
+export interface UpdateUserInput {
+  id: string;
+  name?: string;
+  roleId?: string;
+  isActive?: boolean;
+  pin?: string; // bila diisi → reset PIN
+}
+
 export interface Repo {
-  findProductByCode(code: string): Promise<Product | null>;
-  listProductsWithStock(): Promise<ProductRow[]>;
   createProduct(input: NewProductInput): Promise<string>;
-  adjustStock(productId: string, delta: number, note?: string): Promise<void>;
+  createProductWithVariants(input: CreateProductFullInput): Promise<string>;
+  updateProduct(input: UpdateProductInput): Promise<void>;
+  // Kategori (entitas terkelola)
+  listCategories(): Promise<Category[]>;
+  createCategory(name: string): Promise<string>;
+  updateCategory(id: string, name: string): Promise<void>;
+  deleteCategory(id: string): Promise<void>;
+  // --- Varian (fondasi P1 multi-varian) ---
+  listCatalog(): Promise<ProductWithVariants[]>;
+  findVariantByCode(code: string): Promise<VariantRow | null>;
+  createVariant(productId: string, input: NewVariantInput): Promise<string>;
+  updateVariant(input: UpdateVariantInput): Promise<void>;
+  /** Arsipkan varian (soft-delete bila sudah dipakai; hapus bila belum). */
+  deleteVariant(id: string): Promise<void>;
+  // Barcode ganda per varian (1 varian bisa punya >1 barcode).
+  listVariantBarcodes(variantId: string): Promise<Barcode[]>;
+  addVariantBarcode(variantId: string, code: string): Promise<string>;
+  removeVariantBarcode(id: string): Promise<void>;
+  adjustVariantStock(variantId: string, delta: number, note?: string, reason?: string): Promise<void>;
+  listStockLedger(limit?: number): Promise<StockLedgerRow[]>;
+  /** Riwayat mutasi stok satu produk (untuk panel detail). */
+  listProductLedger(productId: string, limit?: number): Promise<StockLedgerRow[]>;
+  /** Penyesuaian manual (ADJUSTMENT) untuk laporan susut. */
+  listAdjustments(limit?: number): Promise<AdjustmentRow[]>;
+  // Stok opname (hitung fisik → posting selisih)
+  postOpname(input: PostOpnameInput): Promise<{ id: string; number: string; changed: number }>;
+  listOpnames(limit?: number): Promise<StockOpnameRow[]>;
+  // Gudang & transfer antar gudang
+  listWarehouses(): Promise<Warehouse[]>;
+  createWarehouse(name: string): Promise<string>;
+  stockByWarehouse(warehouseId: string): Promise<{ variantId: string; stock: number }[]>;
+  createTransfer(input: CreateTransferInput): Promise<{ id: string; number: string }>;
+  listTransfers(limit?: number): Promise<StockTransferRow[]>;
+  // Satuan transaksi (konversi): dasar + alternatif per produk.
+  addProductUnit(productId: string, input: { name: string; factor: number }): Promise<string>;
+  deleteProductUnit(id: string): Promise<void>;
+  // Harga grosir / tingkat harga (P2b)
+  listCustomerGroups(): Promise<CustomerGroup[]>;
+  createCustomerGroup(name: string): Promise<string>;
+  setVariantPrices(
+    variantId: string,
+    prices: { groupId: string; unitName: string; minQty: number; price: number }[],
+  ): Promise<void>;
   createSale(input: CreateSaleInput): Promise<SaleWithItems>;
+  // --- Tahan transaksi (open bill) ---
+  holdSale(input: HoldSaleInput): Promise<string>;
+  listHeldSales(): Promise<HeldSaleRow[]>;
+  getHeldSale(id: string): Promise<HeldSaleData | null>;
+  deleteHeldSale(id: string): Promise<void>;
+  // --- Riwayat & koreksi penjualan (void / retur) ---
+  listSales(opts?: { fromISO?: string; toISO?: string; limit?: number; customerId?: string }): Promise<SaleListRow[]>;
+  getSaleDetail(id: string): Promise<SaleDetail | null>;
+  /** Batalkan transaksi COMPLETED: status→VOID + stok dikembalikan. */
+  voidSale(id: string, reason?: string): Promise<void>;
+  /** Retur sebagian item: catat nota RETURNED (nilai negatif) + stok kembali. */
+  createSaleReturn(input: CreateSaleReturnInput): Promise<{ id: string; number: string; total: number }>;
+  // --- Shift / sesi kas ---
+  openCashSession(input: OpenCashSessionInput): Promise<string>;
+  /** Sesi kas yang sedang OPEN (dengan rekap langsung), atau null bila tak ada. */
+  getActiveCashSession(): Promise<CashSessionSummary | null>;
+  addCashMovement(input: AddCashMovementInput): Promise<void>;
+  closeCashSession(input: CloseCashSessionInput): Promise<void>;
+  listCashSessions(limit?: number): Promise<CashSession[]>;
+  getCashSessionSummary(id: string): Promise<CashSessionSummary | null>;
+  // --- Pelanggan (CRM) ---
+  listCustomers(query?: string): Promise<CustomerRow[]>;
+  createCustomer(input: NewCustomerInput): Promise<string>;
+  updateCustomer(input: UpdateCustomerInput): Promise<void>;
+  getCustomer(id: string): Promise<Customer | null>;
+  // --- Piutang (kasbon) ---
+  listReceivables(opts?: { customerId?: string; status?: ReceivableStatus }): Promise<ReceivableRow[]>;
+  listReceivablePayments(receivableId: string): Promise<ReceivablePaymentRow[]>;
+  payReceivable(input: PayReceivableInput): Promise<void>;
+  // --- Pengeluaran operasional ---
+  listExpenses(opts?: { fromISO?: string; toISO?: string; limit?: number }): Promise<ExpenseRow[]>;
+  createExpense(input: NewExpenseInput): Promise<string>;
+  deleteExpense(id: string): Promise<void>;
+  expensesTotal(fromISO: string, toISO: string): Promise<number>;
+  // --- Batch & kedaluwarsa ---
+  addStockBatch(input: NewBatchInput): Promise<string>;
+  listBatches(opts?: { variantId?: string; limit?: number }): Promise<StockBatchRow[]>;
+  deleteBatch(id: string): Promise<void>;
+  // --- Cadangan & pulihkan database (desktop) ---
+  backupDatabase(dest: string): Promise<void>;
+  restoreDatabase(src: string): Promise<void>;
+  // --- Pembelian (P2) ---
+  listSuppliers(): Promise<Supplier[]>;
+  createSupplier(input: { name: string; phone?: string; address?: string }): Promise<string>;
+  createPurchase(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }>;
+  listPurchases(limit?: number): Promise<PurchaseRow[]>;
+  /** Pengeluaran pembelian NETO dalam rentang (pembelian − retur). */
+  purchasesTotal(fromISO: string, toISO: string): Promise<number>;
+  // Retur pembelian (barang keluar ke supplier + koreksi HPP)
+  createPurchaseReturn(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }>;
+  listPurchaseReturns(limit?: number): Promise<PurchaseRow[]>;
+  // Purchase Order (pesanan sebelum terima)
+  createPurchaseOrder(input: CreatePurchaseInput): Promise<{ id: string; number: string; total: number }>;
+  listPurchaseOrders(limit?: number): Promise<PurchaseOrderRow[]>;
+  getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null>;
+  cancelPurchaseOrder(id: string): Promise<void>;
   getStore(): Promise<StoreInfo>;
   setStore(info: StoreInfo): Promise<void>;
   getPrinterConfig(): Promise<PrinterConfig | null>;
   setPrinterConfig(cfg: PrinterConfig | null): Promise<void>;
+  getReceiptConfig(): Promise<ReceiptConfig>;
+  setReceiptConfig(cfg: ReceiptConfig): Promise<void>;
+  getPrintPrefs(): Promise<PrintPrefs>;
+  setPrintPrefs(prefs: PrintPrefs): Promise<void>;
   getSalesReport(fromISO: string, toISO: string): Promise<SalesReport>;
   listUsers(): Promise<User[]>;
   login(username: string, pin: string): Promise<User | null>;
+  // RBAC
+  listPermissions(): Promise<Permission[]>;
+  listRoles(): Promise<RoleWithPermissions[]>;
+  createRole(input: SaveRoleInput): Promise<string>;
+  updateRole(id: string, input: SaveRoleInput): Promise<void>;
+  deleteRole(id: string): Promise<void>;
+  createUser(input: NewUserInput): Promise<string>;
+  updateUser(input: UpdateUserInput): Promise<void>;
 }
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-let _repo: Repo | null = null;
+// Cache PROMISE-nya (bukan hasil), agar pemanggil bersamaan — mis. efek yang
+// dipanggil dua kali oleh React StrictMode saat dev — berbagi SATU inisialisasi.
+// Tanpa ini, dua createSqliteRepo() berjalan paralel dan saling mengunci DB
+// (SQLite single-writer) saat seed → salah satu gagal.
+let _repoPromise: Promise<Repo> | null = null;
 
-export async function getRepo(): Promise<Repo> {
-  if (_repo) return _repo;
-  if (isTauri()) {
-    const mod = await import("./sqlite-repo");
-    _repo = await mod.createSqliteRepo();
-  } else {
-    const mod = await import("./mock-repo");
-    _repo = mod.createMockRepo();
+export function getRepo(): Promise<Repo> {
+  if (!_repoPromise) {
+    _repoPromise = (async () => {
+      if (isTauri()) {
+        const mod = await import("./sqlite-repo");
+        return mod.createSqliteRepo();
+      }
+      const mod = await import("./mock-repo");
+      return mod.createMockRepo();
+    })().catch((e) => {
+      _repoPromise = null; // izinkan percobaan ulang bila init gagal
+      throw e;
+    });
   }
-  return _repo;
+  return _repoPromise;
 }

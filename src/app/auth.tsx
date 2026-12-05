@@ -6,12 +6,14 @@ import {
   type ReactNode,
 } from "react";
 import { getRepo } from "@/data/repo";
+import { userCan } from "@/domain/rbac";
 import type { User } from "@/domain/types";
 
 const SESSION_KEY = "pos.session.v1";
 
 interface AuthValue {
   user: User | null;
+  can: (permission: string) => boolean;
   login: (username: string, pin: string) => Promise<User | null>;
   logout: () => void;
 }
@@ -33,6 +35,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthValue>(
     () => ({
       user,
+      can: (permission: string) => userCan(user, permission),
       async login(username, pin) {
         const repo = await getRepo();
         const u = await repo.login(username, pin);

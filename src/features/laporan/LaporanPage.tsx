@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { getRepo } from "@/data/repo";
 import type { PayMethod, SalesReport } from "@/domain/types";
 import { formatRupiah } from "@/domain/format";
+import { ErrorState } from "@/components";
 
 const RANGES = [
   { days: 1, label: "Hari ini" },
@@ -19,7 +19,10 @@ const METHOD_LABEL: Record<PayMethod, string> = {
 export function LaporanPage() {
   const [days, setDays] = useState(7);
   const [report, setReport] = useState<SalesReport | null>(null);
+  const [expenses, setExpenses] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
 
   const { from, to } = useMemo(() => {
     const now = new Date();
@@ -34,36 +37,50 @@ export function LaporanPage() {
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    setLoadError(null);
     getRepo()
-      .then((r) => r.getSalesReport(from, to))
-      .then((rep) => {
+      .then(async (r) => {
+        const [rep, exp] = await Promise.all([
+          r.getSalesReport(from, to),
+          r.expensesTotal(from, to),
+        ]);
         if (alive) {
           setReport(rep);
-          setLoading(false);
+          setExpenses(exp);
         }
+      })
+      .catch((e) => {
+        if (alive) setLoadError(e instanceof Error ? e.message : "Gagal memuat data");
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [from, to]);
+  }, [from, to, tick]);
 
   return (
-    <main className="min-h-screen bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3">
-          <Link to="/" className="text-sm text-slate-500 hover:text-teal-700 dark:hover:text-teal-400">
-            ← Beranda
-          </Link>
-          <h1 className="text-lg font-bold">Laporan</h1>
-          <div className="ml-auto flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+    <div className="min-h-full">
+      <header className="sticky top-0 z-10 border-b border-line bg-panel px-6 py-4">
+        <h1 className="text-xl font-bold">Laporan</h1>
+        <p className="text-sm text-ink-muted">Penjualan, laba &amp; produk terlaris</p>
+      </header>
+
+      <div className="space-y-4 px-6 py-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-ink-muted">
+            Rentang: {RANGES.find((r) => r.days === days)?.label}
+          </p>
+          <div className="flex gap-1 rounded-lg bg-subtle p-1">
             {RANGES.map((r) => (
               <button
                 key={r.days}
                 onClick={() => setDays(r.days)}
                 className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
                   days === r.days
-                    ? "bg-white text-teal-700 shadow-sm dark:bg-slate-900 dark:text-teal-400"
-                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                    ? "bg-card text-brand-600 shadow-card dark:text-brand-400"
+                    : "text-ink-muted hover:text-ink"
                 }`}
               >
                 {r.label}
@@ -71,20 +88,24 @@ export function LaporanPage() {
             ))}
           </div>
         </div>
-      </header>
-
-      <div className="mx-auto max-w-5xl space-y-4 p-4">
-        {loading || !report ? (
-          <p className="py-16 text-center text-slate-400">Memuat laporan…</p>
+        {loadError ? (
+          <ErrorState
+            message={loadError}
+            onRetry={() => setTick((t) => t + 1)}
+            className="rounded-2xl border border-dashed border-line bg-card"
+          />
+        ) : loading || !report ? (
+          <p className="py-16 text-center text-ink-faint">Memuat laporan…</p>
         ) : report.salesCount === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center dark:border-slate-700 dark:bg-slate-900">
-            <p className="text-slate-400">
+          <div className="rounded-2xl border border-dashed border-line bg-card p-12 text-center">
+            <p className="text-ink-faint">
               Belum ada transaksi pada rentang ini. Lakukan penjualan di layar Kasir.
             </p>
           </div>
         ) : (
           <>
             <StatTiles report={report} />
+            <NetProfitCard gross={report.estProfit} expenses={expenses} />
             <DailyChart daily={report.daily} />
             <div className="grid gap-4 lg:grid-cols-2">
               <TopProducts items={report.topProducts} />
@@ -94,7 +115,7 @@ export function LaporanPage() {
           </>
         )}
       </div>
-    </main>
+    </div>
   );
 }
 
@@ -112,15 +133,51 @@ function StatTiles({ report }: { report: SalesReport }) {
       {tiles.map((t) => (
         <div
           key={t.label}
-          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+          className="rounded-2xl border border-line bg-card p-4 shadow-card"
         >
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+          <p className="text-xs font-medium uppercase tracking-wide text-ink-faint">
             {t.label}
           </p>
           <p className="mt-1 text-2xl font-bold tabular-nums">{t.value}</p>
         </div>
       ))}
     </div>
+  );
+}
+
+// ---- Laba bersih = laba kotor - pengeluaran ----
+
+function NetProfitCard({ gross, expenses }: { gross: number; expenses: number }) {
+  const net = gross - expenses;
+  return (
+    <section className="rounded-2xl border border-line bg-card p-5 shadow-card">
+      <h2 className="mb-3 text-base font-bold">Laba bersih</h2>
+      <div className="space-y-1.5 tabular-nums">
+        <div className="flex items-baseline justify-between text-sm">
+          <span className="text-ink-muted">Estimasi laba kotor</span>
+          <span className="font-semibold">{formatRupiah(gross)}</span>
+        </div>
+        <div className="flex items-baseline justify-between text-sm">
+          <span className="text-ink-muted">Pengeluaran</span>
+          <span className="font-semibold text-red-600 dark:text-red-400">
+            -{formatRupiah(expenses)}
+          </span>
+        </div>
+        <div className="flex items-baseline justify-between border-t border-line pt-2">
+          <span className="font-semibold">Laba bersih</span>
+          <span
+            className={`text-xl font-bold ${
+              net >= 0 ? "text-brand-600 dark:text-brand-400" : "text-red-600 dark:text-red-400"
+            }`}
+          >
+            {formatRupiah(net)}
+          </span>
+        </div>
+      </div>
+      <p className="mt-2 text-xs text-ink-faint">
+        Laba kotor dari margin penjualan (sudah dikurangi retur). Pengeluaran dari modul Pengeluaran.
+      </p>
+    </section>
   );
 }
 
@@ -143,33 +200,44 @@ function DailyChart({ daily }: { daily: SalesReport["daily"] }) {
     });
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <section className="rounded-2xl border border-line bg-card p-5 shadow-card">
       <div className="mb-4 flex items-baseline justify-between">
         <h2 className="text-base font-bold">Penjualan harian</h2>
-        <span className="text-xs text-slate-400">tertinggi {formatRupiah(max)}</span>
+        <span className="text-xs text-ink-faint">tertinggi {formatRupiah(max)}</span>
       </div>
       {/* area plot: garis dasar recessive, bar menempel baseline */}
       <div
-        className="flex items-end gap-[2px] border-b border-slate-200 dark:border-slate-800"
+        className="flex items-end gap-[2px] border-b border-line"
         style={{ height: CH }}
       >
-        {daily.map((d) => {
+        {daily.map((d, i) => {
           const h = d.revenue > 0 ? Math.max(4, (d.revenue / max) * CH) : 2;
+          const first = i === 0;
+          const last = i === daily.length - 1;
           return (
             <div
               key={d.date}
-              title={`${fmtFull(d.date)} · ${formatRupiah(d.revenue)} · ${d.count} transaksi`}
-              className="group flex flex-1 items-end justify-center"
+              className="flex flex-1 items-end justify-center"
               style={{ height: CH }}
             >
               <div
-                className={`w-full rounded-t-[4px] transition group-hover:opacity-80 ${
-                  d.revenue > 0
-                    ? "bg-teal-600 dark:bg-teal-500"
-                    : "bg-slate-200 dark:bg-slate-700"
+                className={`group relative w-full rounded-t-[4px] transition hover:opacity-90 ${
+                  d.revenue > 0 ? "bg-brand-600 dark:bg-brand-500" : "bg-subtle"
                 }`}
                 style={{ height: h }}
-              />
+              >
+                <div
+                  className={`pointer-events-none absolute bottom-full z-20 mb-2 w-max rounded-lg border border-line bg-card px-3 py-2 text-left opacity-0 shadow-pop transition-opacity duration-150 group-hover:opacity-100 ${
+                    first ? "left-0" : last ? "right-0" : "left-1/2 -translate-x-1/2"
+                  }`}
+                >
+                  <p className="text-xs font-semibold">{fmtFull(d.date)}</p>
+                  <p className="text-sm font-bold tabular-nums text-brand-700 dark:text-brand-400">
+                    {formatRupiah(d.revenue)}
+                  </p>
+                  <p className="text-xs text-ink-faint">{d.count} transaksi</p>
+                </div>
+              </div>
             </div>
           );
         })}
@@ -179,13 +247,12 @@ function DailyChart({ daily }: { daily: SalesReport["daily"] }) {
         {daily.map((d, i) => (
           <div
             key={d.date}
-            className="flex-1 text-center text-[10px] tabular-nums text-slate-400"
+            className="flex-1 text-center text-[10px] tabular-nums text-ink-faint"
           >
             {i % labelEvery === 0 || i === daily.length - 1 ? fmtDay(d.date) : ""}
           </div>
         ))}
       </div>
-      <p className="mt-2 text-xs text-slate-400">Arahkan kursor ke batang untuk nilai per hari.</p>
     </section>
   );
 }
@@ -195,23 +262,23 @@ function DailyChart({ daily }: { daily: SalesReport["daily"] }) {
 function TopProducts({ items }: { items: SalesReport["topProducts"] }) {
   const maxQty = Math.max(1, ...items.map((i) => i.qty));
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <section className="rounded-2xl border border-line bg-card p-5 shadow-card">
       <h2 className="mb-4 text-base font-bold">Produk terlaris</h2>
       {items.length === 0 ? (
-        <p className="text-sm text-slate-400">Belum ada data.</p>
+        <p className="text-sm text-ink-faint">Belum ada data.</p>
       ) : (
         <ul className="space-y-3">
           {items.map((p) => (
             <li key={p.productId} title={`${p.qty} terjual · ${formatRupiah(p.revenue)}`}>
               <div className="mb-1 flex items-baseline justify-between gap-2 text-sm">
                 <span className="truncate font-medium">{p.name}</span>
-                <span className="shrink-0 tabular-nums text-slate-500">
+                <span className="shrink-0 tabular-nums text-ink-muted">
                   {p.qty} · {formatRupiah(p.revenue)}
                 </span>
               </div>
-              <div className="h-2.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+              <div className="h-2.5 overflow-hidden rounded-full bg-subtle">
                 <div
-                  className="h-full rounded-full bg-teal-600 dark:bg-teal-500"
+                  className="h-full rounded-full bg-brand-600 dark:bg-brand-500"
                   style={{ width: `${(p.qty / maxQty) * 100}%` }}
                 />
               </div>
@@ -235,27 +302,27 @@ function PaymentBreakdown({
   const total = Math.max(1, byMethod.reduce((s, m) => s + m.amount, 0));
   const sorted = [...byMethod].sort((a, b) => b.amount - a.amount);
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <section className="rounded-2xl border border-line bg-card p-5 shadow-card">
       <h2 className="mb-4 text-base font-bold">Metode pembayaran</h2>
       {sorted.length === 0 ? (
-        <p className="text-sm text-slate-400">Belum ada data.</p>
+        <p className="text-sm text-ink-faint">Belum ada data.</p>
       ) : (
         <table className="w-full text-sm">
           <thead>
-            <tr className="text-left text-xs uppercase tracking-wide text-slate-400">
+            <tr className="text-left text-xs text-ink-faint">
               <th className="pb-2 font-semibold">Metode</th>
               <th className="pb-2 text-right font-semibold">Transaksi</th>
               <th className="pb-2 text-right font-semibold">Jumlah</th>
               <th className="pb-2 text-right font-semibold">%</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+          <tbody className="divide-y divide-line">
             {sorted.map((m) => (
               <tr key={m.method}>
                 <td className="py-2 font-medium">{METHOD_LABEL[m.method]}</td>
-                <td className="py-2 text-right tabular-nums text-slate-500">{m.count}</td>
+                <td className="py-2 text-right tabular-nums text-ink-muted">{m.count}</td>
                 <td className="py-2 text-right tabular-nums">{formatRupiah(m.amount)}</td>
-                <td className="py-2 text-right tabular-nums text-slate-500">
+                <td className="py-2 text-right tabular-nums text-ink-muted">
                   {Math.round((m.amount / total) * 100)}%
                 </td>
               </tr>
@@ -263,8 +330,8 @@ function PaymentBreakdown({
           </tbody>
         </table>
       )}
-      <p className="mt-3 text-xs text-slate-400">
-        Total diterima: <b className="text-slate-600 dark:text-slate-300">{formatRupiah(revenue)}</b>
+      <p className="mt-3 text-xs text-ink-faint">
+        Total diterima: <b className="text-ink">{formatRupiah(revenue)}</b>
       </p>
     </section>
   );
@@ -274,22 +341,22 @@ function PaymentBreakdown({
 
 function RecentSales({ recent }: { recent: SalesReport["recent"] }) {
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <section className="rounded-2xl border border-line bg-card p-5 shadow-card">
       <h2 className="mb-4 text-base font-bold">Transaksi terbaru</h2>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[420px] text-sm">
           <thead>
-            <tr className="text-left text-xs uppercase tracking-wide text-slate-400">
+            <tr className="text-left text-xs text-ink-faint">
               <th className="pb-2 font-semibold">Nomor</th>
               <th className="pb-2 font-semibold">Waktu</th>
               <th className="pb-2 text-right font-semibold">Total</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+          <tbody className="divide-y divide-line">
             {recent.map((s) => (
               <tr key={s.number}>
                 <td className="py-2 font-mono text-xs">{s.number}</td>
-                <td className="py-2 text-slate-500">
+                <td className="py-2 text-ink-muted">
                   {new Date(s.at).toLocaleString("id-ID", {
                     day: "numeric",
                     month: "short",

@@ -2,11 +2,165 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================
+   Design tokens — nilai RGB (dipakai Tailwind: rgb(var(--x) / alpha)).
+   DEFAULT = Terang (putih, profesional untuk kasir).
+   Dark mode OPT-IN: aktif hanya bila <html data-theme="dark">
+   (tidak otomatis ikut sistem). Varian `dark:` juga memakai selektor ini
+   (lihat tailwind.config.ts: darkMode selector).
+   Hex acuan: app #F4F6F8 · card #FFFFFF · line #E2E8F0 · ink #1E293B
+              ink-muted #64748B · ink-faint #94A3B8
+   ============================================================ */
+:root {
+  color-scheme: light;
+
+  --app: 255 255 255; /* #FFFFFF  canvas (area katalog)        */
+  --panel: 248 250 252; /* #F8FAFC  permukaan sekunder (topbar/cart) */
+  --card: 255 255 255; /* #FFFFFF  kartu (dibeda via border+shadow) */
+  --subtle: 241 245 249; /* #F1F5F9  input, chip, hover, ditekan */
+  --line: 226 232 240; /* #E2E8F0  border                      */
+  --ink: 15 23 42; /* #0F172A  teks utama (Slate 900)     */
+  --ink-muted: 100 116 139; /* #64748B  teks sekunder (Slate 500) */
+  --ink-faint: 148 163 184; /* #94A3B8  teks tersier (Slate 400)  */
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --app: 2 6 23; /* #020617 */
+  --panel: 15 23 42; /* #0F172A */
+  --card: 15 23 42; /* #0F172A */
+  --subtle: 30 41 59; /* #1E293B */
+  --line: 30 41 59; /* #1E293B */
+  --ink: 241 245 249; /* #F1F5F9 */
+  --ink-muted: 148 163 184; /* #94A3B8 */
+  --ink-faint: 100 116 139; /* #64748B */
+}
+
 html,
 body,
 #root {
   height: 100%;
+  /* App shell: dokumen tidak ikut ter-scroll — hanya area konten (<main>) yang
+     scroll, sehingga sidebar & header tetap di tempat. */
+  overflow: hidden;
 }
+
 body {
   margin: 0;
+  background-color: rgb(var(--app));
+  color: rgb(var(--ink));
+  font-family:
+    "Inter Variable", Inter, ui-sans-serif, system-ui, "Segoe UI Variable",
+    "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  /* Fitur Inter: angka tabular lebih rapi untuk harga/jumlah. */
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* Sembunyikan tombol reveal/clear bawaan Edge/WebView2 pada input,
+   agar hanya ikon mata buatan kita yang tampil. */
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}
+
+/* SVG barcode mengisi lebar kotak label (tinggi menyesuaikan). */
+.barcode-box svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Afordansi kursor (R-39): kontrol interaktif tampil sebagai pointer, yang
+   nonaktif sebagai not-allowed. Diset sekali di sini agar tiap tombol tak
+   perlu kelas `cursor-pointer` sendiri. */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+a[href],
+summary,
+label[for],
+select:not(:disabled),
+input[type="checkbox"]:not(:disabled),
+input[type="radio"]:not(:disabled) {
+  cursor: pointer;
+}
+button:disabled,
+select:disabled,
+input:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+/* Fokus keyboard terlihat jelas (aksesibilitas) — hanya saat navigasi
+   keyboard (:focus-visible), tidak mengganggu klik mouse. Warna = brand
+   emerald #059669. Kontrol dengan ring sendiri (input) tetap tampil wajar. */
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+[role="tab"]:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid rgb(5 150 105);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* Hormati preferensi gerak minimal pengguna. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Cetak: sembunyikan seluruh UI kecuali lembar label (.print-sheet). */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  .print-sheet,
+  .print-sheet * {
+    visibility: visible !important;
+  }
+  .print-sheet {
+    position: absolute !important;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #fff;
+  }
+  .print-label {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  /* Struk via dialog printer sistem (printReceiptSystem). */
+  .receipt-print-area,
+  .receipt-print-area * {
+    visibility: visible !important;
+  }
+  .receipt-print-area {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100%;
+    background: #fff;
+    color: #000;
+  }
+  .receipt-print-area pre {
+    margin: 0;
+    white-space: pre;
+    font-family: ui-monospace, "Consolas", "Courier New", monospace;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .no-print {
+    display: none !important;
+  }
 }

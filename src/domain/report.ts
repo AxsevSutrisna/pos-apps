@@ -12,8 +12,10 @@ export interface ReportSale {
 export interface ReportItem {
   productId: string;
   name: string;
-  qty: number;
-  price: number;
+  qty: number; // dalam satuan terjual
+  price: number; // harga per satuan terjual
+  cost: number; // HPP per satuan terjual (snapshot)
+  unitFactor: number; // satuan dasar per 1 satuan terjual → qty basis = qty × unitFactor
   lineTotal: number;
 }
 export interface ReportPayment {
@@ -35,14 +37,14 @@ export function buildSalesReport(
   sales: ReportSale[],
   items: ReportItem[],
   payments: ReportPayment[],
-  costOf: (productId: string) => number,
 ): SalesReport {
   const revenue = sales.reduce((x, s) => x + s.total, 0);
-  const itemsSold = items.reduce((x, i) => x + i.qty, 0);
-  const estProfit = items.reduce(
-    (x, i) => x + (i.price - costOf(i.productId)) * i.qty,
-    0,
-  );
+  // Item terjual dihitung dalam SATUAN DASAR (qty × unitFactor) agar satuan
+  // campuran (pcs + karton) dapat dijumlahkan secara bermakna.
+  const itemsSold = items.reduce((x, i) => x + i.qty * i.unitFactor, 0);
+  // Laba pakai HPP yang di-snapshot per baris (i.cost, per satuan terjual) →
+  // histori tak bergeser saat harga beli produk diubah kemudian.
+  const estProfit = items.reduce((x, i) => x + (i.price - i.cost) * i.qty, 0);
 
   // Per metode pembayaran
   const methodMap = new Map<PayMethod, { amount: number; count: number }>();
@@ -62,19 +64,19 @@ export function buildSalesReport(
   const prodMap = new Map<string, { name: string; qty: number; revenue: number }>();
   for (const i of items) {
     const e = prodMap.get(i.productId) ?? { name: i.name, qty: 0, revenue: 0 };
-    e.qty += i.qty;
+    e.qty += i.qty * i.unitFactor; // satuan dasar
     e.revenue += i.lineTotal;
     prodMap.set(i.productId, e);
   }
-  const topProducts = [...prodMap.entries()]
+  const productSales = [...prodMap.entries()]
     .map(([productId, v]) => ({
       productId,
       name: v.name,
       qty: v.qty,
       revenue: v.revenue,
     }))
-    .sort((a, b) => b.qty - a.qty)
-    .slice(0, 5);
+    .sort((a, b) => b.qty - a.qty);
+  const topProducts = productSales.slice(0, 5);
 
   // Penjualan harian (isi semua hari dalam rentang, termasuk yang nol)
   const dayAgg = new Map<string, { revenue: number; count: number }>();
@@ -110,6 +112,7 @@ export function buildSalesReport(
     estProfit,
     byMethod,
     topProducts,
+    productSales,
     daily,
     recent,
   };
