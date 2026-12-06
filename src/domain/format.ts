@@ -37,6 +37,11 @@ export function transferNumber(date: Date, sequenceToday: number): string {
   return `TF-${ymd(date)}-${String(sequenceToday).padStart(3, "0")}`;
 }
 
+/** Nomor titipan konsinyasi harian: KS-YYYYMMDD-### (sequence dihitung di repo). */
+export function consignmentNumber(date: Date, sequenceToday: number): string {
+  return `KS-${ymd(date)}-${String(sequenceToday).padStart(3, "0")}`;
+}
+
 function ymd(date: Date): string {
   return (
     `${date.getFullYear()}` +

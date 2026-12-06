@@ -105,7 +105,8 @@ export interface StockBatchRow {
   variantName: string;
   batchNo: string | null;
   expiryDate: string | null; // YYYY-MM-DD
-  qty: number;
+  qty: number; // qty diterima (catatan penerimaan)
+  remaining: number; // sisa efektif hasil rekonsiliasi FEFO dengan stok terkini
   note: string | null;
   createdAt: string;
 }
@@ -383,6 +384,42 @@ export interface PayablePaymentRow {
   method: PayMethod;
   userName: string | null;
   note: string | null;
+}
+
+// ---- Konsinyasi / titip jual ----
+
+export type ConsignmentStatus = "OPEN" | "SETTLED";
+
+export interface ConsignmentRow {
+  id: string;
+  number: string;
+  at: string;
+  supplierName: string | null;
+  status: ConsignmentStatus;
+  itemCount: number;
+  totalQty: number;
+  estValue: number; // nilai titipan (qty × harga titip)
+}
+
+export interface ConsignmentItemRow {
+  id: string;
+  variantId: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+  qtyReturned: number;
+  qtySold: number;
+}
+
+export interface ConsignmentDetail {
+  id: string;
+  number: string;
+  at: string;
+  supplierId: string | null;
+  supplierName: string | null;
+  status: ConsignmentStatus;
+  note: string | null;
+  items: ConsignmentItemRow[];
 }
 
 // ---- Jejak audit (audit log) ----

@@ -5,7 +5,7 @@
 
 import { calcTotals, changeFor, lineTotal, type CartLine } from "@/domain/cart";
 import type { Promo } from "@/domain/promo";
-import { invoiceNumber } from "@/domain/format";
+import { consignmentNumber, invoiceNumber } from "@/domain/format";
 import { buildSalesReport } from "@/domain/report";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
@@ -13,6 +13,10 @@ import type {
   AuditLogRow,
   Barcode,
   Category,
+  ConsignmentDetail,
+  ConsignmentItemRow,
+  ConsignmentRow,
+  ConsignmentStatus,
   Customer,
   CustomerGroup,
   CustomerRow,
@@ -55,11 +59,13 @@ import {
 } from "@/domain/types";
 import type {
   AuditEntryInput,
+  CreateConsignmentInput,
   NewCustomerInput,
   NewExpenseInput,
   NewPromoInput,
   PayReceivableInput,
   PaySupplierInput,
+  SettleConsignmentInput,
   UpdatePromoInput,
   UpdateCustomerInput,
   NewUserInput,
@@ -310,6 +316,27 @@ interface MockAuditLog {
   refId: string | null;
   approvedBy: string | null;
 }
+interface MockConsignment {
+  id: string;
+  number: string;
+  supplierId: string | null;
+  warehouseId: string;
+  at: string;
+  status: ConsignmentStatus;
+  note: string | null;
+  userId: string | null;
+}
+interface MockConsignmentItem {
+  id: string;
+  consignmentId: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+  qtyReturned: number;
+  qtySold: number;
+}
 
 /** Sesi kas mock (nama pembuka/penutup diselesaikan saat baca). */
 interface MockCashSession {
@@ -356,6 +383,8 @@ export interface Store {
   expenses: MockExpense[];
   auditLogs: MockAuditLog[];
   promos: Promo[];
+  consignments: MockConsignment[];
+  consignmentItems: MockConsignmentItem[];
   suppliers: Supplier[];
   purchases: MockPurchase[];
   purchaseItems: MockPurchaseItem[];
@@ -550,6 +579,8 @@ function seed(): Store {
     expenses: [],
     auditLogs: [],
     promos: [],
+    consignments: [],
+    consignmentItems: [],
     suppliers: [],
     purchases: [],
     purchaseItems: [],
@@ -985,6 +1016,165 @@ export function createMockRepo(): Repo {
       return null;
     },
 
+    // ---- Konsinyasi / titip jual ----
+    async listConsignments(opts): Promise<ConsignmentRow[]> {
+      const supName = (id: string | null) =>
+        id ? db.suppliers.find((s) => s.id === id)?.name ?? null : null;
+      return db.consignments
+        .filter((c) => !opts?.status || c.status === opts.status)
+        .slice()
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .map((c) => {
+          const its = db.consignmentItems.filter((i) => i.consignmentId === c.id);
+          return {
+            id: c.id,
+            number: c.number,
+            at: c.at,
+            supplierName: supName(c.supplierId),
+            status: c.status,
+            itemCount: its.length,
+            totalQty: its.reduce((s, i) => s + i.qty, 0),
+            estValue: its.reduce((s, i) => s + i.qty * i.unitPrice, 0),
+          };
+        });
+    },
+
+    async getConsignment(id: string): Promise<ConsignmentDetail | null> {
+      const c = db.consignments.find((x) => x.id === id);
+      if (!c) return null;
+      const items: ConsignmentItemRow[] = db.consignmentItems
+        .filter((i) => i.consignmentId === id)
+        .map((i) => ({
+          id: i.id,
+          variantId: i.variantId,
+          name: i.name,
+          qty: i.qty,
+          unitPrice: i.unitPrice,
+          qtyReturned: i.qtyReturned,
+          qtySold: i.qtySold,
+        }));
+      return {
+        id: c.id,
+        number: c.number,
+        at: c.at,
+        supplierId: c.supplierId,
+        supplierName: c.supplierId ? db.suppliers.find((s) => s.id === c.supplierId)?.name ?? null : null,
+        status: c.status,
+        note: c.note,
+        items,
+      };
+    },
+
+    async createConsignment(input: CreateConsignmentInput): Promise<{ id: string; number: string }> {
+      if (!input.supplierId) throw new Error("Pilih consignor (pemilik barang)");
+      const lines = input.items;
+      if (!lines.length) throw new Error("Belum ada barang dititipkan");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0) throw new Error("Jumlah titip harus lebih dari 0");
+        if (!Number.isFinite(l.unitPrice) || l.unitPrice < 0) throw new Error("Harga titip tidak valid");
+        if (!db.variants.some((v) => v.id === l.variantId)) throw new Error("Varian tidak ditemukan");
+      }
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const seq = db.consignments.filter((c) => new Date(c.at).getTime() >= startOfDay).length + 1;
+      const number = consignmentNumber(now, seq);
+      const consignmentId = uid();
+      const userId = input.userId ?? null;
+      const warehouseId = input.warehouseId ?? DEFAULT_WAREHOUSE_ID;
+
+      for (const l of lines) {
+        const variant = db.variants.find((v) => v.id === l.variantId)!;
+        const product = db.products.find((p) => p.id === variant.productId);
+        const curStock = variantStockOf(l.variantId);
+        const newStock = curStock + l.qty;
+        variant.costPrice =
+          newStock > 0 ? Math.round((curStock * variant.costPrice + l.qty * l.unitPrice) / newStock) : variant.costPrice;
+        const name =
+          variant.name && variant.name !== "Default" ? `${product?.name ?? ""} – ${variant.name}` : product?.name ?? "";
+        db.movements.push({
+          id: uid(),
+          productId: variant.productId,
+          variantId: l.variantId,
+          warehouseId,
+          type: "PURCHASE",
+          qty: l.qty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+        db.consignmentItems.push({
+          id: uid(),
+          consignmentId,
+          productId: variant.productId,
+          variantId: l.variantId,
+          name,
+          qty: l.qty,
+          unitPrice: l.unitPrice,
+          qtyReturned: 0,
+          qtySold: 0,
+        });
+      }
+      db.consignments.push({
+        id: consignmentId,
+        number,
+        supplierId: input.supplierId,
+        warehouseId,
+        at: iso,
+        status: "OPEN",
+        note: input.note ?? null,
+        userId,
+      });
+      return { id: consignmentId, number };
+    },
+
+    async settleConsignment(input: SettleConsignmentInput): Promise<void> {
+      const c = db.consignments.find((x) => x.id === input.id);
+      if (!c) throw new Error("Konsinyasi tidak ditemukan");
+      if (c.status !== "OPEN") throw new Error("Konsinyasi sudah diselesaikan");
+      const items = db.consignmentItems.filter((i) => i.consignmentId === input.id);
+      const retMap = new Map(input.returns.map((r) => [r.itemId, Math.max(0, Math.round(r.returnedQty))]));
+      const iso = new Date().toISOString();
+      const userId = input.userId ?? null;
+      let soldAmount = 0;
+      for (const it of items) {
+        const returnedQty = Math.min(retMap.get(it.id) ?? 0, it.qty);
+        const soldQty = it.qty - returnedQty;
+        it.qtyReturned = returnedQty;
+        it.qtySold = soldQty;
+        soldAmount += soldQty * it.unitPrice;
+        if (returnedQty > 0) {
+          db.movements.push({
+            id: uid(),
+            productId: it.productId,
+            variantId: it.variantId,
+            warehouseId: c.warehouseId,
+            type: "RETURN",
+            qty: -returnedQty,
+            ref: c.number,
+            at: iso,
+            userId,
+          });
+        }
+      }
+      if (soldAmount > 0 && !c.supplierId)
+        throw new Error("Konsinyasi tanpa consignor tidak bisa menagih penjualan");
+      if (soldAmount > 0 && c.supplierId) {
+        db.payables.push({
+          id: uid(),
+          supplierId: c.supplierId,
+          purchaseId: null,
+          amount: soldAmount,
+          paidAmount: 0,
+          status: "OPEN",
+          dueDate: input.dueDate ?? null,
+          createdAt: iso,
+          note: `Konsinyasi ${c.number}`,
+        });
+      }
+      c.status = "SETTLED";
+    },
+
     // ---- Promo (diskon otomatis & voucher) ----
     async listPromos(opts): Promise<Promo[]> {
       return db.promos
@@ -1001,13 +1191,20 @@ export function createMockRepo(): Repo {
     async createPromo(input: NewPromoInput): Promise<string> {
       const name = input.name.trim();
       if (!name) throw new Error("Nama promo wajib diisi");
-      if (!(input.value > 0)) throw new Error("Nilai promo harus lebih dari nol");
+      if (input.kind === "BUY_X_GET_Y") {
+        if (!input.buyVariantId || !input.getVariantId)
+          throw new Error("Pilih barang beli & barang hadiah untuk promo BXGY");
+        if (!(input.buyQty && input.buyQty > 0) || !(input.getQty && input.getQty > 0))
+          throw new Error("Jumlah beli & hadiah BXGY harus lebih dari nol");
+      } else if (!(input.value > 0)) {
+        throw new Error("Nilai promo harus lebih dari nol");
+      }
       const id = uid();
       db.promos.push({
         id,
         name,
         kind: input.kind,
-        value: Math.round(input.value),
+        value: Math.round(input.value || 0),
         minSpend: Math.max(0, Math.round(input.minSpend ?? 0)),
         maxDiscount: Math.max(0, Math.round(input.maxDiscount ?? 0)),
         code: input.code?.trim() || null,
@@ -1019,6 +1216,11 @@ export function createMockRepo(): Repo {
         priority: Math.round(input.priority ?? 0),
         isActive: input.isActive !== false,
         createdAt: new Date().toISOString(),
+        buyVariantId: input.buyVariantId || null,
+        buyQty: Math.max(0, Math.round(input.buyQty ?? 0)),
+        getVariantId: input.getVariantId || null,
+        getQty: Math.max(0, Math.round(input.getQty ?? 0)),
+        getDiscountPct: Math.max(0, Math.min(100, Math.round(input.getDiscountPct ?? 0))),
       });
       return id;
     },
@@ -1039,6 +1241,12 @@ export function createMockRepo(): Repo {
       if (input.endTime !== undefined) p.endTime = input.endTime || null;
       if (input.priority !== undefined) p.priority = Math.round(input.priority);
       if (input.isActive !== undefined) p.isActive = input.isActive;
+      if (input.buyVariantId !== undefined) p.buyVariantId = input.buyVariantId || null;
+      if (input.buyQty !== undefined) p.buyQty = Math.max(0, Math.round(input.buyQty));
+      if (input.getVariantId !== undefined) p.getVariantId = input.getVariantId || null;
+      if (input.getQty !== undefined) p.getQty = Math.max(0, Math.round(input.getQty));
+      if (input.getDiscountPct !== undefined)
+        p.getDiscountPct = Math.max(0, Math.min(100, Math.round(input.getDiscountPct)));
     },
 
     async deletePromo(id: string): Promise<void> {

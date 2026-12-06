@@ -4,6 +4,7 @@ import {
   purchaseOrderNumber,
   purchaseReturnNumber,
 } from "@/domain/format";
+import { fefoRemaining } from "@/domain/batch";
 import type {
   PurchaseOrderDetail,
   PurchaseOrderRow,
@@ -64,7 +65,24 @@ export function createPurchasingRepo({ db }: SqliteContext): PurchasingSlice {
          JOIN Product p ON p.id = v.productId` +
         (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
         ` ORDER BY b.expiryDate IS NULL, b.expiryDate ASC LIMIT $${args.length}`;
-      return db.select<StockBatchRow[]>(sql, args);
+      const rows = await db.select<Omit<StockBatchRow, "remaining">[]>(sql, args);
+      if (!rows.length) return [];
+      // Sisa efektif per batch (FEFO) berdasarkan stok terkini tiap varian.
+      const variantIds = [...new Set(rows.map((r) => r.variantId))];
+      const ph = variantIds.map((_, i) => `$${i + 1}`).join(", ");
+      const stockRows = await db.select<{ variantId: string; stock: number }[]>(
+        `SELECT variantId, COALESCE(SUM(qty), 0) AS stock
+         FROM StockMovement WHERE variantId IN (${ph}) GROUP BY variantId`,
+        variantIds,
+      );
+      const stockOf = new Map(stockRows.map((s) => [s.variantId, s.stock]));
+      const remaining = new Map<string, number>();
+      for (const vid of variantIds) {
+        const vrows = rows.filter((r) => r.variantId === vid);
+        const rem = fefoRemaining(vrows, stockOf.get(vid) ?? 0);
+        for (const [id, q] of rem) remaining.set(id, q);
+      }
+      return rows.map((r) => ({ ...r, remaining: remaining.get(r.id) ?? r.qty }));
     },
 
     async deleteBatch(id: string): Promise<void> {

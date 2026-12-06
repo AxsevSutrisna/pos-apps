@@ -53,6 +53,7 @@ const NAV: NavNode[] = [
     children: [
       { to: "/pelanggan", label: "Pelanggan", Icon: UserIcon, permission: "pos.use" },
       { to: "/hutang", label: "Hutang Supplier", Icon: TruckIcon, permission: "pembelian.manage" },
+      { to: "/konsinyasi", label: "Konsinyasi", Icon: BoxIcon, permission: "pembelian.manage" },
       { to: "/promo", label: "Promo & Voucher", Icon: TagIcon, permission: "pengaturan.manage" },
       { to: "/pengeluaran", label: "Pengeluaran", Icon: WalletIcon, permission: "laporan.view" },
     ],

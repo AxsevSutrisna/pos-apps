@@ -13,6 +13,9 @@ import type {
   Category,
   Customer,
   AuditLogRow,
+  ConsignmentDetail,
+  ConsignmentRow,
+  ConsignmentStatus,
   CustomerGroup,
   CustomerRow,
   DeadStockRow,
@@ -280,6 +283,24 @@ export interface AuditEntryInput {
   refId?: string | null;
   approvedBy?: string | null;
 }
+export interface ConsignmentLineInput {
+  variantId: string;
+  qty: number; // satuan dasar
+  unitPrice: number; // harga titip per unit (dibayar ke consignor bila terjual)
+}
+export interface CreateConsignmentInput {
+  supplierId: string; // consignor wajib
+  warehouseId?: string;
+  note?: string;
+  userId?: string;
+  items: ConsignmentLineInput[];
+}
+export interface SettleConsignmentInput {
+  id: string;
+  userId?: string | null;
+  dueDate?: string | null; // jatuh tempo hutang hasil penjualan konsinyasi
+  returns: { itemId: string; returnedQty: number }[];
+}
 export interface NewPromoInput {
   name: string;
   kind: PromoKind;
@@ -294,6 +315,12 @@ export interface NewPromoInput {
   endTime?: string | null;
   priority?: number;
   isActive?: boolean;
+  // BUY_X_GET_Y
+  buyVariantId?: string | null;
+  buyQty?: number;
+  getVariantId?: string | null;
+  getQty?: number;
+  getDiscountPct?: number;
 }
 export interface UpdatePromoInput extends Partial<NewPromoInput> {
   id: string;
@@ -431,6 +458,11 @@ export interface Repo {
   }): Promise<AuditLogRow[]>;
   /** Verifikasi PIN manajer (superadmin / punya izin pengaturan). Null bila gagal. */
   verifyManagerPin(pin: string): Promise<{ id: string; name: string } | null>;
+  // --- Konsinyasi / titip jual ---
+  listConsignments(opts?: { status?: ConsignmentStatus }): Promise<ConsignmentRow[]>;
+  getConsignment(id: string): Promise<ConsignmentDetail | null>;
+  createConsignment(input: CreateConsignmentInput): Promise<{ id: string; number: string }>;
+  settleConsignment(input: SettleConsignmentInput): Promise<void>;
   // --- Promo (diskon otomatis & voucher) ---
   listPromos(opts?: { activeOnly?: boolean }): Promise<Promo[]>;
   createPromo(input: NewPromoInput): Promise<string>;

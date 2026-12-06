@@ -129,18 +129,29 @@ export function KasirPage() {
   );
   // Diskon nota manual (dari editor), dipisah dari promo/voucher untuk tampilan.
   const manualOrderDiscountRp = Math.min(rawOrderDiscount, netAfterLineDiscounts);
+  // Baris ringkas untuk evaluasi promo item-level (BXGY).
+  const promoLines = useMemo(
+    () => lines.map((l) => ({ variantId: l.variantId, price: l.price, qty: l.qty })),
+    [lines],
+  );
   // Promo otomatis terbaik atas nilai belanja setelah diskon baris.
   const autoPromo = useMemo(
-    () => bestAutoPromo(promos ?? [], netAfterLineDiscounts, new Date()),
-    [promos, netAfterLineDiscounts],
+    () => bestAutoPromo(promos ?? [], netAfterLineDiscounts, new Date(), promoLines),
+    [promos, netAfterLineDiscounts, promoLines],
   );
   // Voucher: dihitung ulang reaktif; otomatis gugur bila syarat tak lagi terpenuhi.
   const voucherResult = useMemo(
     () =>
       voucherPromo
-        ? applyVoucher([voucherPromo], voucherPromo.code ?? "", netAfterLineDiscounts, new Date())
+        ? applyVoucher(
+            [voucherPromo],
+            voucherPromo.code ?? "",
+            netAfterLineDiscounts,
+            new Date(),
+            promoLines,
+          )
         : null,
-    [voucherPromo, netAfterLineDiscounts],
+    [voucherPromo, netAfterLineDiscounts, promoLines],
   );
   const voucherDiscount = voucherResult?.ok ? voucherResult.discount : 0;
   const promoDiscountRp = (autoPromo?.discount ?? 0) + voucherDiscount;
@@ -153,7 +164,7 @@ export function KasirPage() {
 
   function applyVoucherCode() {
     setVoucherError(null);
-    const res = applyVoucher(promos ?? [], voucherCode, netAfterLineDiscounts, new Date());
+    const res = applyVoucher(promos ?? [], voucherCode, netAfterLineDiscounts, new Date(), promoLines);
     if (!res.ok) {
       setVoucherError(res.error);
       return;

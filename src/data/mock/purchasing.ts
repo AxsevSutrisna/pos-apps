@@ -3,6 +3,7 @@ import {
   purchaseOrderNumber,
   purchaseReturnNumber,
 } from "@/domain/format";
+import { fefoRemaining } from "@/domain/batch";
 import type {
   PurchaseOrderDetail,
   PurchaseOrderRow,
@@ -66,6 +67,12 @@ export function createMockPurchasingRepo({
         const p = v ? db.products.find((pp) => pp.id === v.productId) : undefined;
         return { productName: p?.name ?? "", variantName: v?.name ?? "" };
       };
+      // Sisa efektif FEFO dihitung atas SELURUH batch tiap varian vs stok terkini.
+      const remaining = new Map<string, number>();
+      for (const vid of new Set(db.stockBatches.map((b) => b.variantId))) {
+        const all = db.stockBatches.filter((b) => b.variantId === vid);
+        for (const [id, q] of fefoRemaining(all, variantStockOf(vid))) remaining.set(id, q);
+      }
       return db.stockBatches
         .filter((b) => !opts?.variantId || b.variantId === opts.variantId)
         .slice()
@@ -82,6 +89,7 @@ export function createMockPurchasingRepo({
           batchNo: b.batchNo,
           expiryDate: b.expiryDate,
           qty: b.qty,
+          remaining: remaining.get(b.id) ?? b.qty,
           note: b.note,
           createdAt: b.createdAt,
         }));

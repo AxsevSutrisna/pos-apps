@@ -7,6 +7,8 @@
 // toko/satu pengguna, operasi berurutan sudah memadai.
 
 import Database from "@tauri-apps/plugin-sql";
+import { invoke } from "@tauri-apps/api/core";
+import { consignmentNumber } from "@/domain/format";
 import type { Promo, PromoKind } from "@/domain/promo";
 import { buildSalesReport } from "@/domain/report";
 import { hashPin, verifyPin } from "@/services/pin";
@@ -14,6 +16,9 @@ import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
   AuditLogRow,
+  ConsignmentDetail,
+  ConsignmentItemRow,
+  ConsignmentRow,
   Customer,
   CustomerRow,
   DeadStockRow,
@@ -29,11 +34,13 @@ import type {
 } from "@/domain/types";
 import type {
   AuditEntryInput,
+  CreateConsignmentInput,
   NewCustomerInput,
   NewExpenseInput,
   NewPromoInput,
   PayReceivableInput,
   PaySupplierInput,
+  SettleConsignmentInput,
   UpdatePromoInput,
   UpdateCustomerInput,
   NewUserInput,
@@ -346,6 +353,188 @@ export async function createSqliteRepo(): Promise<Repo> {
       return null;
     },
 
+    // ---- Konsinyasi / titip jual ----
+    async listConsignments(opts): Promise<ConsignmentRow[]> {
+      const args: string[] = [];
+      let where = "";
+      if (opts?.status) {
+        args.push(opts.status);
+        where = ` WHERE c.status = $${args.length}`;
+      }
+      return db.select<ConsignmentRow[]>(
+        `SELECT c.id, c.number, c.at, s.name AS supplierName, c.status,
+                (SELECT COUNT(*) FROM ConsignmentItem i WHERE i.consignmentId = c.id) AS itemCount,
+                (SELECT COALESCE(SUM(i.qty), 0) FROM ConsignmentItem i WHERE i.consignmentId = c.id) AS totalQty,
+                (SELECT COALESCE(SUM(i.qty * i.unitPrice), 0) FROM ConsignmentItem i WHERE i.consignmentId = c.id) AS estValue
+         FROM Consignment c
+         LEFT JOIN Supplier s ON s.id = c.supplierId${where}
+         ORDER BY c.at DESC`,
+        args,
+      );
+    },
+
+    async getConsignment(id: string): Promise<ConsignmentDetail | null> {
+      const h = await db.select<Omit<ConsignmentDetail, "items">[]>(
+        `SELECT c.id, c.number, c.at, c.supplierId, s.name AS supplierName, c.status, c.note
+         FROM Consignment c LEFT JOIN Supplier s ON s.id = c.supplierId WHERE c.id = $1`,
+        [id],
+      );
+      if (!h[0]) return null;
+      const items = await db.select<ConsignmentItemRow[]>(
+        `SELECT id, variantId, name, qty, unitPrice, qtyReturned, qtySold
+         FROM ConsignmentItem WHERE consignmentId = $1`,
+        [id],
+      );
+      return { ...h[0], items };
+    },
+
+    async createConsignment(input: CreateConsignmentInput): Promise<{ id: string; number: string }> {
+      const lines = input.items;
+      if (!input.supplierId) throw new Error("Pilih consignor (pemilik barang)");
+      if (!lines.length) throw new Error("Belum ada barang dititipkan");
+      for (const l of lines) {
+        if (!Number.isFinite(l.qty) || l.qty <= 0) throw new Error("Jumlah titip harus lebih dari 0");
+        if (!Number.isFinite(l.unitPrice) || l.unitPrice < 0) throw new Error("Harga titip tidak valid");
+      }
+      const variantIds = [...new Set(lines.map((l) => l.variantId))];
+      const ph = variantIds.map((_, i) => `$${i + 1}`).join(", ");
+      const rows = await db.select<
+        { id: string; productId: string; productName: string; variantName: string; costPrice: number; stock: number }[]
+      >(
+        `SELECT v.id, v.productId, p.name AS productName, v.name AS variantName,
+                v.costPrice, COALESCE(SUM(m.qty), 0) AS stock
+         FROM ProductVariant v JOIN Product p ON p.id = v.productId
+         LEFT JOIN StockMovement m ON m.variantId = v.id
+         WHERE v.id IN (${ph}) GROUP BY v.id, v.productId, p.name, v.name, v.costPrice`,
+        variantIds,
+      );
+      const info = new Map(rows.map((r) => [r.id, r]));
+      const running = new Map<string, { stock: number; cost: number; productId: string; name: string }>();
+      for (const vid of variantIds) {
+        const r = info.get(vid);
+        if (!r) throw new Error("Varian tidak ditemukan");
+        const name =
+          r.variantName && r.variantName !== "Default" ? `${r.productName} – ${r.variantName}` : r.productName;
+        running.set(vid, { stock: r.stock, cost: r.costPrice, productId: r.productId, name });
+      }
+
+      const now = new Date();
+      const iso = now.toISOString();
+      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+      const cnt = await db.select<{ c: number }[]>(
+        "SELECT COUNT(*) AS c FROM Consignment WHERE at >= $1",
+        [startOfDay],
+      );
+      const number = consignmentNumber(now, (cnt[0]?.c ?? 0) + 1);
+      const consignmentId = uid();
+      const userId = input.userId ?? null;
+      const warehouseId = input.warehouseId ?? DEFAULT_WAREHOUSE_ID;
+
+      const itemRows: Record<string, unknown>[] = [];
+      const movementRows: Record<string, unknown>[] = [];
+      for (const l of lines) {
+        const run = running.get(l.variantId)!;
+        const newStock = run.stock + l.qty;
+        // Moving average: barang titipan masuk inventori senilai harga titip.
+        const newCost = newStock > 0 ? Math.round((run.stock * run.cost + l.qty * l.unitPrice) / newStock) : run.cost;
+        run.stock = newStock;
+        run.cost = newCost;
+        itemRows.push({
+          id: uid(),
+          consignmentId,
+          productId: run.productId,
+          variantId: l.variantId,
+          name: run.name,
+          qty: l.qty,
+          unitPrice: l.unitPrice,
+        });
+        movementRows.push({
+          id: uid(),
+          productId: run.productId,
+          variantId: l.variantId,
+          warehouseId,
+          qty: l.qty,
+          ref: number,
+          at: iso,
+          userId,
+        });
+      }
+      const variantCosts = [...running.entries()].map(([variantId, r]) => ({ variantId, costPrice: r.cost }));
+
+      await invoke("create_consignment_tx", {
+        payload: {
+          consignment: {
+            id: consignmentId,
+            number,
+            supplierId: input.supplierId,
+            warehouseId,
+            at: iso,
+            note: input.note ?? null,
+            userId,
+          },
+          items: itemRows,
+          movements: movementRows,
+          variantCosts,
+        },
+      });
+      return { id: consignmentId, number };
+    },
+
+    async settleConsignment(input: SettleConsignmentInput): Promise<void> {
+      const head = await db.select<
+        { supplierId: string | null; warehouseId: string | null; number: string; status: string }[]
+      >("SELECT supplierId, warehouseId, number, status FROM Consignment WHERE id = $1", [input.id]);
+      if (!head[0]) throw new Error("Konsinyasi tidak ditemukan");
+      if (head[0].status !== "OPEN") throw new Error("Konsinyasi sudah diselesaikan");
+      const items = await db.select<
+        { id: string; productId: string; variantId: string; qty: number; unitPrice: number }[]
+      >("SELECT id, productId, variantId, qty, unitPrice FROM ConsignmentItem WHERE consignmentId = $1", [input.id]);
+
+      const warehouseId = head[0].warehouseId ?? DEFAULT_WAREHOUSE_ID;
+      const retMap = new Map(input.returns.map((r) => [r.itemId, Math.max(0, Math.round(r.returnedQty))]));
+      const iso = nowIso();
+      const userId = input.userId ?? null;
+
+      const itemUpdates: { itemId: string; qtyReturned: number; qtySold: number }[] = [];
+      const returns: Record<string, unknown>[] = [];
+      let soldAmount = 0;
+      for (const it of items) {
+        const returnedQty = Math.min(retMap.get(it.id) ?? 0, it.qty);
+        const soldQty = it.qty - returnedQty;
+        itemUpdates.push({ itemId: it.id, qtyReturned: returnedQty, qtySold: soldQty });
+        soldAmount += soldQty * it.unitPrice;
+        if (returnedQty > 0) {
+          returns.push({
+            id: uid(),
+            productId: it.productId,
+            variantId: it.variantId,
+            warehouseId,
+            qty: -returnedQty,
+            ref: head[0].number,
+            at: iso,
+            userId,
+          });
+        }
+      }
+      if (soldAmount > 0 && !head[0].supplierId)
+        throw new Error("Konsinyasi tanpa consignor tidak bisa menagih penjualan");
+      const payable =
+        soldAmount > 0 && head[0].supplierId
+          ? {
+              id: uid(),
+              supplierId: head[0].supplierId,
+              amount: soldAmount,
+              dueDate: input.dueDate ?? null,
+              createdAt: iso,
+              note: `Konsinyasi ${head[0].number}`,
+            }
+          : null;
+
+      await invoke("settle_consignment_tx", {
+        payload: { consignmentId: input.id, itemUpdates, returns, payable },
+      });
+    },
+
     // ---- Promo (diskon otomatis & voucher) ----
     async listPromos(opts): Promise<Promo[]> {
       type PromoDbRow = {
@@ -364,10 +553,16 @@ export async function createSqliteRepo(): Promise<Repo> {
         priority: number;
         isActive: number;
         createdAt: string;
+        buyVariantId: string | null;
+        buyQty: number;
+        getVariantId: string | null;
+        getQty: number;
+        getDiscountPct: number;
       };
       const rows = await db.select<PromoDbRow[]>(
         `SELECT id, name, kind, value, minSpend, maxDiscount, code, startDate, endDate,
-                daysOfWeek, startTime, endTime, priority, isActive, createdAt
+                daysOfWeek, startTime, endTime, priority, isActive, createdAt,
+                buyVariantId, buyQty, getVariantId, getQty, getDiscountPct
          FROM Promo${opts?.activeOnly ? " WHERE isActive = 1" : ""}
          ORDER BY priority DESC, createdAt DESC`,
       );
@@ -383,17 +578,26 @@ export async function createSqliteRepo(): Promise<Repo> {
     async createPromo(input: NewPromoInput): Promise<string> {
       const name = input.name.trim();
       if (!name) throw new Error("Nama promo wajib diisi");
-      if (!(input.value > 0)) throw new Error("Nilai promo harus lebih dari nol");
+      if (input.kind === "BUY_X_GET_Y") {
+        if (!input.buyVariantId || !input.getVariantId)
+          throw new Error("Pilih barang beli & barang hadiah untuk promo BXGY");
+        if (!(input.buyQty && input.buyQty > 0) || !(input.getQty && input.getQty > 0))
+          throw new Error("Jumlah beli & hadiah BXGY harus lebih dari nol");
+      } else if (!(input.value > 0)) {
+        throw new Error("Nilai promo harus lebih dari nol");
+      }
       const id = uid();
       await db.execute(
         `INSERT INTO Promo (id, name, kind, value, minSpend, maxDiscount, code, startDate, endDate,
-                            daysOfWeek, startTime, endTime, priority, isActive, createdAt)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+                            daysOfWeek, startTime, endTime, priority, isActive, createdAt,
+                            buyVariantId, buyQty, getVariantId, getQty, getDiscountPct)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                 $16, $17, $18, $19, $20)`,
         [
           id,
           name,
           input.kind,
-          Math.round(input.value),
+          Math.round(input.value || 0),
           Math.max(0, Math.round(input.minSpend ?? 0)),
           Math.max(0, Math.round(input.maxDiscount ?? 0)),
           input.code?.trim() || null,
@@ -405,6 +609,11 @@ export async function createSqliteRepo(): Promise<Repo> {
           Math.round(input.priority ?? 0),
           input.isActive === false ? 0 : 1,
           nowIso(),
+          input.buyVariantId || null,
+          Math.max(0, Math.round(input.buyQty ?? 0)),
+          input.getVariantId || null,
+          Math.max(0, Math.round(input.getQty ?? 0)),
+          Math.max(0, Math.min(100, Math.round(input.getDiscountPct ?? 0))),
         ],
       );
       return id;
@@ -430,6 +639,12 @@ export async function createSqliteRepo(): Promise<Repo> {
       if (input.endTime !== undefined) add("endTime", input.endTime || null);
       if (input.priority !== undefined) add("priority", Math.round(input.priority));
       if (input.isActive !== undefined) add("isActive", input.isActive ? 1 : 0);
+      if (input.buyVariantId !== undefined) add("buyVariantId", input.buyVariantId || null);
+      if (input.buyQty !== undefined) add("buyQty", Math.max(0, Math.round(input.buyQty)));
+      if (input.getVariantId !== undefined) add("getVariantId", input.getVariantId || null);
+      if (input.getQty !== undefined) add("getQty", Math.max(0, Math.round(input.getQty)));
+      if (input.getDiscountPct !== undefined)
+        add("getDiscountPct", Math.max(0, Math.min(100, Math.round(input.getDiscountPct))));
       if (!sets.length) return;
       args.push(input.id);
       await db.execute(`UPDATE Promo SET ${sets.join(", ")} WHERE id = $${args.length}`, args);

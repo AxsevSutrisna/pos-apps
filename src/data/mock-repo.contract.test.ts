@@ -416,6 +416,34 @@ describe("Repo contract / multi-gudang & batch penerimaan (QW-7)", () => {
     expect(batches[0].expiryDate).toBe("2027-01-31");
     expect(batches[0].qty).toBe(6);
   });
+
+  it("sisa batch (FEFO) berkurang saat stok terjual, qty terima tetap", async () => {
+    const { variant } = await seedVariant({ stock: 0, sell: 5_000 });
+    await repo.createPurchase({
+      items: [
+        {
+          variantId: variant.id,
+          qty: 10,
+          unitName: variant.unit,
+          unitFactor: 1,
+          unitCost: 1_000,
+          batchNo: "B1",
+          expiryDate: "2027-03-01",
+        },
+      ],
+    });
+    let [batch] = await repo.listBatches({ variantId: variant.id });
+    expect(batch.qty).toBe(10);
+    expect(batch.remaining).toBe(10);
+
+    await repo.createSale({
+      items: [newLine(variant, 7, 5_000)],
+      payments: [{ method: "CASH", amount: 35_000 }],
+    });
+    [batch] = await repo.listBatches({ variantId: variant.id });
+    expect(batch.qty).toBe(10); // catatan penerimaan tetap
+    expect(batch.remaining).toBe(3); // 10 − 7 terjual (FEFO)
+  });
 });
 
 describe("Repo contract / hutang supplier (accounts payable)", () => {
@@ -579,6 +607,71 @@ describe("Repo contract / promo & voucher", () => {
     await expect(
       repo.createPromo({ name: "X", kind: "ORDER_AMOUNT", value: 0 }),
     ).rejects.toThrow(/nol/i);
+  });
+
+  it("BXGY menyimpan field beli/dapat & menolak tanpa varian", async () => {
+    const { variant: a } = await seedVariant();
+    const { variant: b } = await seedVariant();
+    const id = await repo.createPromo({
+      name: "Beli 2 Gratis 1",
+      kind: "BUY_X_GET_Y",
+      value: 0,
+      buyVariantId: a.id,
+      buyQty: 2,
+      getVariantId: b.id,
+      getQty: 1,
+      getDiscountPct: 100,
+    });
+    const p = (await repo.listPromos()).find((x) => x.id === id)!;
+    expect(p.kind).toBe("BUY_X_GET_Y");
+    expect(p.buyVariantId).toBe(a.id);
+    expect(p.buyQty).toBe(2);
+    expect(p.getVariantId).toBe(b.id);
+    expect(p.getQty).toBe(1);
+    expect(p.getDiscountPct).toBe(100);
+
+    await expect(
+      repo.createPromo({ name: "BXGY tanpa varian", kind: "BUY_X_GET_Y", value: 0, buyQty: 2, getQty: 1 }),
+    ).rejects.toThrow(/barang|varian/i);
+  });
+});
+
+describe("Repo contract / konsinyasi (titip jual)", () => {
+  it("terima titipan menambah stok tanpa hutang; settlement kembalikan sisa & tagih terjual", async () => {
+    const supplierId = await repo.createSupplier({ name: uniq("Consignor") });
+    const { variant, barcode } = await seedVariant({ stock: 0, cost: 0 });
+
+    const { id } = await repo.createConsignment({
+      supplierId,
+      items: [{ variantId: variant.id, qty: 10, unitPrice: 3_000 }],
+    });
+    expect((await repo.findVariantByCode(barcode))?.stock).toBe(10);
+    expect(await repo.listPayables({ supplierId })).toHaveLength(0); // belum ada hutang saat terima
+
+    const open = await repo.listConsignments({ status: "OPEN" });
+    expect(open.find((c) => c.id === id)?.estValue).toBe(30_000);
+
+    const detail = await repo.getConsignment(id);
+    const itemId = detail!.items[0].id;
+
+    await repo.settleConsignment({ id, returns: [{ itemId, returnedQty: 4 }] });
+
+    expect((await repo.findVariantByCode(barcode))?.stock).toBe(6); // 4 dikembalikan
+    const settled = await repo.getConsignment(id);
+    expect(settled?.status).toBe("SETTLED");
+    expect(settled?.items[0].qtySold).toBe(6);
+    expect(settled?.items[0].qtyReturned).toBe(4);
+
+    const payables = await repo.listPayables({ supplierId });
+    expect(payables).toHaveLength(1);
+    expect(payables[0].amount).toBe(18_000); // 6 terjual × 3.000
+  });
+
+  it("createConsignment menolak tanpa consignor", async () => {
+    const { variant } = await seedVariant({ stock: 0 });
+    await expect(
+      repo.createConsignment({ supplierId: "", items: [{ variantId: variant.id, qty: 1, unitPrice: 1000 }] }),
+    ).rejects.toThrow(/consignor/i);
   });
 });
 

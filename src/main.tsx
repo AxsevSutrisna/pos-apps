@@ -13,6 +13,7 @@ import { RiwayatPage } from "@/features/riwayat/RiwayatPage";
 import { ShiftPage } from "@/features/shift/ShiftPage";
 import { PelangganPage } from "@/features/pelanggan/PelangganPage";
 import { HutangPage } from "@/features/hutang/HutangPage";
+import { KonsinyasiPage } from "@/features/konsinyasi/KonsinyasiPage";
 import { PromoPage } from "@/features/promo/PromoPage";
 import { PengeluaranPage } from "@/features/pengeluaran/PengeluaranPage";
 import { ProdukPage } from "@/features/produk/ProdukPage";
@@ -161,6 +162,14 @@ const router = createHashRouter([
         element: (
           <Protected permission="pembelian.manage">
             <HutangPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/konsinyasi",
+        element: (
+          <Protected permission="pembelian.manage">
+            <KonsinyasiPage />
           </Protected>
         ),
       },

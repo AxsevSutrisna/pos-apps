@@ -83,8 +83,17 @@ export function KadaluwarsaPage() {
   const soonCount = useMemo(
     () => rows.filter((b) => {
       const d = daysToExpiry(b.expiryDate);
-      return d !== null && d <= 30;
+      return d !== null && d <= 30 && b.remaining > 0;
     }).length,
+    [rows],
+  );
+  // Stok kedaluwarsa yang MASIH ADA di tangan (sisa FEFO > 0) — perlu perhatian.
+  const expiredOnHand = useMemo(
+    () =>
+      rows.reduce((s, b) => {
+        const d = daysToExpiry(b.expiryDate);
+        return d !== null && d < 0 && b.remaining > 0 ? s + b.remaining : s;
+      }, 0),
     [rows],
   );
 
@@ -123,12 +132,19 @@ export function KadaluwarsaPage() {
               </button>
             ))}
           </div>
-          <button
-            onClick={() => setAddOpen(true)}
-            className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
-          >
-            Tambah batch
-          </button>
+          <div className="flex items-center gap-3">
+            {expiredOnHand > 0 && (
+              <span className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 dark:bg-red-950/50 dark:text-red-300">
+                {expiredOnHand} unit kedaluwarsa masih di tangan
+              </span>
+            )}
+            <button
+              onClick={() => setAddOpen(true)}
+              className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-brand transition hover:bg-brand-700"
+            >
+              Tambah batch
+            </button>
+          </div>
         </div>
 
         {loadError ? (
@@ -147,7 +163,7 @@ export function KadaluwarsaPage() {
                   <th className="px-4 py-2.5">Produk</th>
                   <th className="hidden px-4 py-2.5 sm:table-cell">Batch</th>
                   <th className="px-4 py-2.5">Kedaluwarsa</th>
-                  <th className="px-4 py-2.5 text-right">Qty</th>
+                  <th className="px-4 py-2.5 text-right">Sisa</th>
                   <th className="px-4 py-2.5"></th>
                 </tr>
               </thead>
@@ -167,10 +183,25 @@ export function KadaluwarsaPage() {
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-2">
                           <span className="tabular-nums text-ink-muted">{b.expiryDate ?? "—"}</span>
-                          <ExpiryBadge days={days} />
+                          {b.remaining === 0 ? (
+                            <span className="rounded-full bg-subtle px-2 py-0.5 text-xs text-ink-faint">
+                              habis
+                            </span>
+                          ) : (
+                            <ExpiryBadge days={days} />
+                          )}
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{b.qty}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        {b.remaining === 0 ? (
+                          <span className="text-ink-faint">0</span>
+                        ) : (
+                          <span className="font-medium">{b.remaining}</span>
+                        )}
+                        {b.remaining !== b.qty && (
+                          <span className="block text-[11px] text-ink-faint">dari {b.qty}</span>
+                        )}
+                      </td>
                       <td className="px-4 py-2.5 text-right">
                         <button
                           onClick={() => setConfirmDelete(b)}
@@ -188,8 +219,9 @@ export function KadaluwarsaPage() {
         )}
 
         <p className="text-xs text-ink-faint">
-          Catatan: pelacakan batch bersifat informatif — stok tetap dihitung per produk, belum
-          memotong otomatis per batch (FEFO).
+          Catatan: kolom <b>Sisa</b> dihitung otomatis secara FEFO (kedaluwarsa terdekat terpakai
+          lebih dulu) dari stok terkini varian. Batch bertanda <i>habis</i> sudah terjual menurut
+          rekonsiliasi ini.
         </p>
       </div>
 

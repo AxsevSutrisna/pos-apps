@@ -8,7 +8,10 @@ const DAY_LABELS = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
 const KIND_LABEL: Record<PromoKind, string> = {
   ORDER_PERCENT: "Diskon persen",
   ORDER_AMOUNT: "Potongan nominal",
+  BUY_X_GET_Y: "Beli X dapat Y",
 };
+
+type VariantOption = { id: string; label: string };
 
 function scheduleSummary(p: Promo): string {
   const parts: string[] = [];
@@ -22,6 +25,8 @@ function scheduleSummary(p: Promo): string {
 function valueSummary(p: Promo): string {
   if (p.kind === "ORDER_PERCENT")
     return `${p.value}%${p.maxDiscount > 0 ? ` (maks ${formatRupiah(p.maxDiscount)})` : ""}`;
+  if (p.kind === "BUY_X_GET_Y")
+    return `${p.getDiscountPct === 100 ? "Gratis" : `-${p.getDiscountPct}%`} · beli ${p.buyQty}/dapat ${p.getQty}`;
   return formatRupiah(p.value);
 }
 
@@ -33,6 +38,35 @@ export function PromoPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Promo | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Promo | null>(null);
+  const [variants, setVariants] = useState<VariantOption[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    getRepo()
+      .then((r) => r.listCatalog())
+      .then((cat) => {
+        if (!alive) return;
+        const out: VariantOption[] = [];
+        for (const p of cat)
+          for (const v of p.variants) {
+            if (!v.isActive) continue;
+            out.push({
+              id: v.id,
+              label:
+                v.variantName && v.variantName !== "Default"
+                  ? `${v.productName} – ${v.variantName}`
+                  : v.productName,
+            });
+          }
+        setVariants(out);
+      })
+      .catch(() => {
+        /* daftar varian opsional untuk form BXGY */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -166,6 +200,7 @@ export function PromoPage() {
       {formOpen && (
         <PromoFormDialog
           editing={editing}
+          variants={variants}
           onClose={() => setFormOpen(false)}
           onDone={() => {
             setFormOpen(false);
@@ -211,16 +246,25 @@ export function PromoPage() {
 
 function PromoFormDialog({
   editing,
+  variants,
   onClose,
   onDone,
 }: {
   editing: Promo | null;
+  variants: VariantOption[];
   onClose: () => void;
   onDone: () => void;
 }) {
   const [name, setName] = useState(editing?.name ?? "");
   const [kind, setKind] = useState<PromoKind>(editing?.kind ?? "ORDER_PERCENT");
   const [value, setValue] = useState(editing ? String(editing.value) : "");
+  const [buyVariantId, setBuyVariantId] = useState(editing?.buyVariantId ?? "");
+  const [buyQty, setBuyQty] = useState(editing?.buyQty ? String(editing.buyQty) : "2");
+  const [getVariantId, setGetVariantId] = useState(editing?.getVariantId ?? "");
+  const [getQty, setGetQty] = useState(editing?.getQty ? String(editing.getQty) : "1");
+  const [getDiscountPct, setGetDiscountPct] = useState(
+    editing?.getDiscountPct != null ? String(editing.getDiscountPct) : "100",
+  );
   const [minSpend, setMinSpend] = useState(editing?.minSpend ? String(editing.minSpend) : "");
   const [maxDiscount, setMaxDiscount] = useState(
     editing?.maxDiscount ? String(editing.maxDiscount) : "",
@@ -241,6 +285,8 @@ function PromoFormDialog({
     setDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort()));
   }
 
+  const isBxgy = kind === "BUY_X_GET_Y";
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const val = Number(value) || 0;
@@ -248,13 +294,24 @@ function PromoFormDialog({
       setErr("Nama wajib diisi");
       return;
     }
-    if (val <= 0) {
-      setErr("Nilai promo harus lebih dari nol");
-      return;
-    }
-    if (kind === "ORDER_PERCENT" && val > 100) {
-      setErr("Diskon persen maksimal 100%");
-      return;
+    if (isBxgy) {
+      if (!buyVariantId || !getVariantId) {
+        setErr("Pilih barang beli & barang hadiah");
+        return;
+      }
+      if (!(Number(buyQty) > 0) || !(Number(getQty) > 0)) {
+        setErr("Jumlah beli & dapat harus lebih dari nol");
+        return;
+      }
+    } else {
+      if (val <= 0) {
+        setErr("Nilai promo harus lebih dari nol");
+        return;
+      }
+      if (kind === "ORDER_PERCENT" && val > 100) {
+        setErr("Diskon persen maksimal 100%");
+        return;
+      }
     }
     if (isVoucher && !code.trim()) {
       setErr("Kode voucher wajib diisi");
@@ -269,7 +326,7 @@ function PromoFormDialog({
     const payload = {
       name: name.trim(),
       kind,
-      value: val,
+      value: isBxgy ? 0 : val,
       minSpend: Number(minSpend) || 0,
       maxDiscount: kind === "ORDER_PERCENT" ? Number(maxDiscount) || 0 : 0,
       code: isVoucher ? code.trim() : null,
@@ -280,6 +337,11 @@ function PromoFormDialog({
       endTime: endTime || null,
       priority: Number(priority) || 0,
       isActive,
+      buyVariantId: isBxgy ? buyVariantId : null,
+      buyQty: isBxgy ? Number(buyQty) || 0 : 0,
+      getVariantId: isBxgy ? getVariantId : null,
+      getQty: isBxgy ? Number(getQty) || 0 : 0,
+      getDiscountPct: isBxgy ? Math.min(100, Number(getDiscountPct) || 0) : 0,
     };
     try {
       const repo = await getRepo();
@@ -306,50 +368,126 @@ function PromoFormDialog({
           <Input value={name} onChange={setName} autoFocus placeholder="mis. Diskon Akhir Pekan" />
         </Field>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Jenis">
-            <select
-              value={kind}
-              onChange={(e) => setKind(e.target.value as PromoKind)}
-              className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
-            >
-              <option value="ORDER_PERCENT">Diskon persen (%)</option>
-              <option value="ORDER_AMOUNT">Potongan nominal (Rp)</option>
-            </select>
-          </Field>
-          <Field label={kind === "ORDER_PERCENT" ? "Persen (%)" : "Nominal (Rp)"}>
-            <input
-              value={value}
-              onChange={(e) => setValue(e.target.value.replace(/[^\d]/g, ""))}
-              inputMode="numeric"
-              placeholder={kind === "ORDER_PERCENT" ? "mis. 10" : "mis. 5000"}
-              className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
-            />
-          </Field>
-        </div>
+        <Field label="Jenis">
+          <select
+            value={kind}
+            onChange={(e) => setKind(e.target.value as PromoKind)}
+            className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+          >
+            <option value="ORDER_PERCENT">Diskon persen (%)</option>
+            <option value="ORDER_AMOUNT">Potongan nominal (Rp)</option>
+            <option value="BUY_X_GET_Y">Beli X dapat Y (BXGY)</option>
+          </select>
+        </Field>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Minimal belanja (opsional)">
-            <input
-              value={minSpend}
-              onChange={(e) => setMinSpend(e.target.value.replace(/[^\d]/g, ""))}
-              inputMode="numeric"
-              placeholder="0"
-              className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
-            />
-          </Field>
-          {kind === "ORDER_PERCENT" && (
-            <Field label="Batas potongan (opsional)">
+        {isBxgy ? (
+          <div className="rounded-xl border border-line bg-card p-3">
+            <p className="mb-2 text-xs font-semibold text-ink-muted">Aturan beli → dapat</p>
+            {variants.length === 0 ? (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                Belum ada varian produk untuk dipilih.
+              </p>
+            ) : (
+              <>
+                <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+                  <Field label="Barang dibeli">
+                    <select
+                      value={buyVariantId}
+                      onChange={(e) => setBuyVariantId(e.target.value)}
+                      className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                    >
+                      <option value="">Pilih barang…</option>
+                      {variants.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Jumlah beli">
+                    <input
+                      value={buyQty}
+                      onChange={(e) => setBuyQty(e.target.value.replace(/[^\d]/g, ""))}
+                      inputMode="numeric"
+                      className="h-[42px] w-20 rounded-lg border border-line bg-subtle px-3 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                    />
+                  </Field>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_auto_auto]">
+                  <Field label="Barang hadiah">
+                    <select
+                      value={getVariantId}
+                      onChange={(e) => setGetVariantId(e.target.value)}
+                      className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                    >
+                      <option value="">Pilih barang…</option>
+                      {variants.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Jumlah dapat">
+                    <input
+                      value={getQty}
+                      onChange={(e) => setGetQty(e.target.value.replace(/[^\d]/g, ""))}
+                      inputMode="numeric"
+                      className="h-[42px] w-20 rounded-lg border border-line bg-subtle px-3 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                    />
+                  </Field>
+                  <Field label="Diskon (%)">
+                    <input
+                      value={getDiscountPct}
+                      onChange={(e) =>
+                        setGetDiscountPct(e.target.value.replace(/[^\d]/g, "").slice(0, 3))
+                      }
+                      inputMode="numeric"
+                      className="h-[42px] w-20 rounded-lg border border-line bg-subtle px-3 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                    />
+                  </Field>
+                </div>
+                <p className="mt-2 text-xs text-ink-faint">
+                  100% = hadiah gratis. Bila barang beli &amp; hadiah sama, tiap (beli+dapat) unit
+                  memicu potongan.
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={kind === "ORDER_PERCENT" ? "Persen (%)" : "Nominal (Rp)"}>
               <input
-                value={maxDiscount}
-                onChange={(e) => setMaxDiscount(e.target.value.replace(/[^\d]/g, ""))}
+                value={value}
+                onChange={(e) => setValue(e.target.value.replace(/[^\d]/g, ""))}
                 inputMode="numeric"
-                placeholder="tanpa batas"
+                placeholder={kind === "ORDER_PERCENT" ? "mis. 10" : "mis. 5000"}
                 className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
               />
             </Field>
-          )}
-        </div>
+            {kind === "ORDER_PERCENT" && (
+              <Field label="Batas potongan (opsional)">
+                <input
+                  value={maxDiscount}
+                  onChange={(e) => setMaxDiscount(e.target.value.replace(/[^\d]/g, ""))}
+                  inputMode="numeric"
+                  placeholder="tanpa batas"
+                  className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                />
+              </Field>
+            )}
+          </div>
+        )}
+
+        <Field label="Minimal belanja (opsional)">
+          <input
+            value={minSpend}
+            onChange={(e) => setMinSpend(e.target.value.replace(/[^\d]/g, ""))}
+            inputMode="numeric"
+            placeholder="0"
+            className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+          />
+        </Field>
 
         <label className="flex cursor-pointer items-center gap-2 text-sm">
           <input type="checkbox" checked={isVoucher} onChange={(e) => setIsVoucher(e.target.checked)} />

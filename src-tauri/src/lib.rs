@@ -1,4 +1,5 @@
 mod backup;
+mod consignment;
 mod export;
 mod opname;
 mod printer;
@@ -144,6 +145,18 @@ pub fn run() {
             sql: include_str!("../migrations/0022_promo.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 23,
+            description: "promo_bxgy",
+            sql: include_str!("../migrations/0023_promo_bxgy.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 24,
+            description: "consignment",
+            sql: include_str!("../migrations/0024_consignment.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()
@@ -172,6 +185,8 @@ pub fn run() {
             purchase::create_purchase_return_tx,
             opname::post_opname_tx,
             transfer::create_transfer_tx,
+            consignment::create_consignment_tx,
+            consignment::settle_consignment_tx,
             export::write_text_file,
             backup::backup_database,
             backup::restore_database
