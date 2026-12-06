@@ -38,7 +38,7 @@ type CatalogSlice = Pick<
 
 export interface MockCatalogContext {
   db: Store;
-  variantRow: (v: ProductVariant) => VariantRow;
+  variantRow: (v: ProductVariant, warehouseId?: string) => VariantRow;
 }
 
 /** Produk, kategori, varian, dan barcode (mock). */
@@ -280,13 +280,13 @@ export function createMockCatalogRepo({
       db.categories = db.categories.filter((c) => c.id !== id);
     },
 
-    async listCatalog(): Promise<ProductWithVariants[]> {
+    async listCatalog(warehouseId?: string): Promise<ProductWithVariants[]> {
       return db.products
         .map((p) => {
           const cat = db.categories.find((c) => c.id === p.categoryId);
           const variants = db.variants
             .filter((v) => v.productId === p.id && !v.isArchived)
-            .map((v) => variantRow(v))
+            .map((v) => variantRow(v, warehouseId))
             .sort((a, b) => a.variantName.localeCompare(b.variantName));
           const units = db.productUnits
             .filter((u) => u.productId === p.id && u.isActive)
@@ -306,7 +306,7 @@ export function createMockCatalogRepo({
         .sort((a, b) => a.name.localeCompare(b.name));
     },
 
-    async findVariantByCode(raw): Promise<VariantRow | null> {
+    async findVariantByCode(raw, warehouseId?: string): Promise<VariantRow | null> {
       const code = raw.trim();
       if (!code) return null;
       const activeProduct = (pid: string) =>
@@ -314,7 +314,7 @@ export function createMockCatalogRepo({
       const bc = db.barcodes.find((b) => b.code === code);
       if (bc) {
         const v = db.variants.find((x) => x.id === bc.variantId && x.isActive && !x.isArchived);
-        if (v && activeProduct(v.productId)) return variantRow(v);
+        if (v && activeProduct(v.productId)) return variantRow(v, warehouseId);
       }
       const lower = code.toLowerCase();
       const v = db.variants.find((x) => {
@@ -326,7 +326,7 @@ export function createMockCatalogRepo({
           (p?.name.toLowerCase().includes(lower) ?? false)
         );
       });
-      return v ? variantRow(v) : null;
+      return v ? variantRow(v, warehouseId) : null;
     },
 
     async createVariant(productId, input: NewVariantInput): Promise<string> {

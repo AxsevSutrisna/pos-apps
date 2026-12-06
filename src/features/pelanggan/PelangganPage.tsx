@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAuth } from "@/app/auth";
+import { recordAudit } from "@/services/audit";
 import { formatRupiah } from "@/domain/format";
 import { ErrorState, Field, Input, Modal, ModalFooter } from "@/components";
 import type {
@@ -391,6 +392,7 @@ function CustomerDetailDialog({
         <PayReceivableDialog
           receivable={payFor}
           userId={user?.id}
+          userName={user?.name}
           onClose={() => setPayFor(null)}
           onDone={() => {
             setPayFor(null);
@@ -406,11 +408,13 @@ function CustomerDetailDialog({
 function PayReceivableDialog({
   receivable,
   userId,
+  userName,
   onClose,
   onDone,
 }: {
   receivable: ReceivableRow;
   userId?: string;
+  userName?: string;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -426,6 +430,14 @@ function PayReceivableDialog({
     try {
       const repo = await getRepo();
       await repo.payReceivable({ receivableId: receivable.id, amount, method, userId });
+      await recordAudit({
+        userId: userId ?? null,
+        userName: userName ?? null,
+        action: "PAY_RECEIVABLE",
+        detail: `${receivable.customerName ?? "Pelanggan"} · ${formatRupiah(amount)} (${method})`,
+        refType: "RECEIVABLE",
+        refId: receivable.id,
+      });
       onDone();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Gagal menyimpan pembayaran");

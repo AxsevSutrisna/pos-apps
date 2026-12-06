@@ -126,6 +126,24 @@ pub fn run() {
             sql: include_str!("../migrations/0019_stock_batch.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 20,
+            description: "supplier_payable",
+            sql: include_str!("../migrations/0020_supplier_payable.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 21,
+            description: "audit_log",
+            sql: include_str!("../migrations/0021_audit_log.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 22,
+            description: "promo",
+            sql: include_str!("../migrations/0022_promo.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()

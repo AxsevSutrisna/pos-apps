@@ -4,6 +4,7 @@ import { useAuth } from "@/app/auth";
 import { formatRupiah } from "@/domain/format";
 import { formatReceiptText, type ReceiptData } from "@/domain/receipt";
 import { printReceiptSystem, printReceiptWithPrefs } from "@/services/printing";
+import { recordAudit } from "@/services/audit";
 import { ErrorState, Field, Input, Modal, ModalFooter } from "@/components";
 import {
   DEFAULT_PRINT_PREFS,
@@ -200,7 +201,7 @@ function SaleDetailDialog({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const [detail, setDetail] = useState<SaleDetail | null>(null);
   const [printEnv, setPrintEnv] = useState<{
     store: StoreInfo;
@@ -220,6 +221,10 @@ function SaleDetailDialog({
   const [retQty, setRetQty] = useState<Record<string, number>>({});
   const [retMethod, setRetMethod] = useState<PayMethod>("CASH");
   const [reason, setReason] = useState("");
+
+  // Void & retur oleh non-manajer butuh persetujuan (PIN) manajer.
+  const isManager = can("pengaturan.manage");
+  const [managerPin, setManagerPin] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -327,12 +332,41 @@ function SaleDetailDialog({
 
   const retCount = Object.values(retQty).reduce((s, q) => s + q, 0);
 
+  /** Persetujuan manajer: manajer langsung lolos; selain itu wajib PIN manajer valid. */
+  async function resolveApprover(): Promise<
+    { ok: true; approvedBy: string | null } | { ok: false; error: string }
+  > {
+    if (isManager) return { ok: true, approvedBy: null };
+    const pin = managerPin.trim();
+    if (!pin) return { ok: false, error: "Butuh persetujuan manajer: masukkan PIN manajer" };
+    const repo = await getRepo();
+    const mgr = await repo.verifyManagerPin(pin);
+    if (!mgr) return { ok: false, error: "PIN manajer salah atau tidak berwenang menyetujui" };
+    return { ok: true, approvedBy: mgr.name };
+  }
+
   async function doVoid() {
+    if (!detail) return;
     setBusy(true);
     setActionErr(null);
     try {
+      const appr = await resolveApprover();
+      if (!appr.ok) {
+        setActionErr(appr.error);
+        setBusy(false);
+        return;
+      }
       const repo = await getRepo();
       await repo.voidSale(saleId, reason.trim() || undefined);
+      await recordAudit({
+        userId: user?.id ?? null,
+        userName: user?.name ?? null,
+        action: "VOID_SALE",
+        detail: `${detail.number} · ${formatRupiah(detail.total)}${reason.trim() ? ` · ${reason.trim()}` : ""}`,
+        refType: "SALE",
+        refId: saleId,
+        approvedBy: appr.approvedBy,
+      });
       onChanged();
     } catch (e) {
       setActionErr(e instanceof Error ? e.message : "Gagal memvoid transaksi");
@@ -341,6 +375,7 @@ function SaleDetailDialog({
   }
 
   async function doReturn() {
+    if (!detail) return;
     const items = Object.entries(retQty)
       .filter(([, q]) => q > 0)
       .map(([saleItemId, qty]) => ({ saleItemId, qty }));
@@ -351,13 +386,28 @@ function SaleDetailDialog({
     setBusy(true);
     setActionErr(null);
     try {
+      const appr = await resolveApprover();
+      if (!appr.ok) {
+        setActionErr(appr.error);
+        setBusy(false);
+        return;
+      }
       const repo = await getRepo();
-      await repo.createSaleReturn({
+      const res = await repo.createSaleReturn({
         originalSaleId: saleId,
         items,
         method: retMethod,
         reason: reason.trim() || undefined,
         cashierId: user?.id,
+      });
+      await recordAudit({
+        userId: user?.id ?? null,
+        userName: user?.name ?? null,
+        action: "RETURN_SALE",
+        detail: `${detail.number} → ${res.number} · ${formatRupiah(res.total)}`,
+        refType: "SALE",
+        refId: saleId,
+        approvedBy: appr.approvedBy,
       });
       onChanged();
     } catch (e) {
@@ -425,6 +475,21 @@ function SaleDetailDialog({
             <Input value={reason} onChange={setReason} placeholder="mis. salah input" autoFocus />
           </Field>
         </div>
+        {!isManager && (
+          <div className="mt-3">
+            <Field label="PIN manajer (persetujuan void)">
+              <input
+                type="password"
+                value={managerPin}
+                onChange={(e) => setManagerPin(e.target.value)}
+                inputMode="numeric"
+                placeholder="PIN manajer/owner"
+                className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+              />
+            </Field>
+            <p className="mt-1 text-xs text-ink-faint">Void butuh persetujuan manajer.</p>
+          </div>
+        )}
         {actionErr && (
           <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
             {actionErr}
@@ -517,6 +582,22 @@ function SaleDetailDialog({
                 {formatRupiah(refundPreview)}
               </span>
             </div>
+
+            {!isManager && (
+              <div className="mt-3">
+                <Field label="PIN manajer (persetujuan retur)">
+                  <input
+                    type="password"
+                    value={managerPin}
+                    onChange={(e) => setManagerPin(e.target.value)}
+                    inputMode="numeric"
+                    placeholder="PIN manajer/owner"
+                    className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                  />
+                </Field>
+                <p className="mt-1 text-xs text-ink-faint">Retur butuh persetujuan manajer.</p>
+              </div>
+            )}
 
             {actionErr && (
               <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">

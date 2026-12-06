@@ -10,6 +10,7 @@ import type {
   PurchaseOrderDetail,
   PurchaseOrderStatus,
   Supplier,
+  Warehouse,
 } from "@/domain/types";
 import { Field, Input, Pagination, ErrorState, ArrowLeftIcon, XIcon } from "@/components";
 
@@ -47,20 +48,22 @@ export function PembelianPage() {
   const { user } = useAuth();
   const { data, loading, reload, error: loadError } = useAsyncData(async () => {
     const r = await getRepo();
-    const [orders, purchases, returns, catalog, suppliers] = await Promise.all([
+    const [orders, purchases, returns, catalog, suppliers, warehouses] = await Promise.all([
       r.listPurchaseOrders(100),
       r.listPurchases(100),
       r.listPurchaseReturns(100),
       r.listCatalog(),
       r.listSuppliers(),
+      r.listWarehouses(),
     ]);
-    return { orders, purchases, returns, catalog, suppliers };
+    return { orders, purchases, returns, catalog, suppliers, warehouses };
   });
   const orders = data?.orders ?? [];
   const purchases = data?.purchases ?? [];
   const returns = data?.returns ?? [];
   const catalog = data?.catalog ?? [];
   const suppliers = data?.suppliers ?? [];
+  const warehouses = data?.warehouses ?? [];
 
   const [tab, setTab] = useState<"po" | "receipts" | "returns">("po");
   const [view, setView] = useState<View>({ mode: "list" });
@@ -143,6 +146,7 @@ export function PembelianPage() {
         mode="po"
         catalog={catalog}
         suppliers={suppliers}
+        warehouses={warehouses}
         cashierId={user?.id}
         onCancel={() => setView({ mode: "list" })}
         onSaved={() => {
@@ -161,6 +165,7 @@ export function PembelianPage() {
         mode="receipt"
         catalog={catalog}
         suppliers={suppliers}
+        warehouses={warehouses}
         cashierId={user?.id}
         initial={view.initial}
         onCancel={() => setView({ mode: "list" })}
@@ -180,6 +185,7 @@ export function PembelianPage() {
         mode="return"
         catalog={catalog}
         suppliers={suppliers}
+        warehouses={warehouses}
         cashierId={user?.id}
         onCancel={() => setView({ mode: "list" })}
         onSaved={() => {
@@ -469,6 +475,8 @@ type ReceiptLine = {
   unitFactor: number;
   qty: string;
   unitCost: string;
+  batchNo?: string; // hanya penerimaan
+  expiryDate?: string; // hanya penerimaan (YYYY-MM-DD)
 };
 
 function baseUnits(p: ProductWithVariants): ProductUnit[] {
@@ -509,6 +517,7 @@ function PurchaseForm({
   mode,
   catalog,
   suppliers,
+  warehouses,
   cashierId,
   initial,
   onCancel,
@@ -519,6 +528,7 @@ function PurchaseForm({
   mode: "po" | "receipt" | "return";
   catalog: ProductWithVariants[];
   suppliers: Supplier[];
+  warehouses: Warehouse[];
   cashierId?: string;
   initial?: FormInitial;
   onCancel: () => void;
@@ -528,6 +538,8 @@ function PurchaseForm({
 }) {
   const isPo = mode === "po";
   const isReturn = mode === "return";
+  const isReceipt = mode === "receipt";
+  const showWarehouse = isReceipt && warehouses.length > 1;
   const picks = useMemo<PickItem[]>(() => {
     const out: PickItem[] = [];
     for (const p of catalog) {
@@ -560,6 +572,12 @@ function PurchaseForm({
   const [search, setSearch] = useState("");
   const [lines, setLines] = useState<ReceiptLine[]>(initial?.lines ?? []);
   const [note, setNote] = useState(initial?.note ?? "");
+  const [warehouseId, setWarehouseId] = useState<string>(
+    () => warehouses.find((w) => w.isDefault)?.id ?? warehouses[0]?.id ?? "",
+  );
+  const [paymentType, setPaymentType] = useState<"CASH" | "CREDIT">("CASH");
+  const [downPayment, setDownPayment] = useState("");
+  const [dueDate, setDueDate] = useState("");
   const [pending, setPending] = useState(false);
 
   const matches = useMemo(() => {
@@ -641,6 +659,10 @@ function PurchaseForm({
         return;
       }
     }
+    if (isReceipt && paymentType === "CREDIT" && !supplierId) {
+      onError("Pembelian kredit butuh supplier. Pilih supplier terlebih dahulu.");
+      return;
+    }
     setPending(true);
     try {
       const repo = await getRepo();
@@ -648,17 +670,27 @@ function PurchaseForm({
         supplierId: supplierId || null,
         note: note || undefined,
         userId: cashierId,
+        warehouseId: isReceipt ? warehouseId || undefined : undefined,
         items: lines.map((l) => ({
           variantId: l.variantId,
           qty: Number(l.qty) || 0,
           unitName: l.unitName,
           unitFactor: l.unitFactor,
           unitCost: Number(l.unitCost) || 0,
+          batchNo: isReceipt ? l.batchNo?.trim() || null : null,
+          expiryDate: isReceipt ? l.expiryDate || null : null,
         })),
       };
       if (isPo) await repo.createPurchaseOrder(payload);
       else if (isReturn) await repo.createPurchaseReturn(payload);
-      else await repo.createPurchase({ ...payload, purchaseOrderId: initial?.poId ?? null });
+      else
+        await repo.createPurchase({
+          ...payload,
+          purchaseOrderId: initial?.poId ?? null,
+          paymentType,
+          downPayment: paymentType === "CREDIT" ? Number(downPayment) || 0 : 0,
+          dueDate: paymentType === "CREDIT" ? dueDate || null : null,
+        });
       onSaved();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Gagal menyimpan");
@@ -696,6 +728,21 @@ function PurchaseForm({
 
       <div className="mx-auto max-w-4xl px-6 py-5">
         <div className="mb-4 grid gap-3 sm:grid-cols-2">
+          {showWarehouse && (
+            <Field label="Masuk ke Gudang">
+              <select
+                value={warehouseId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+              >
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label="Supplier (opsional)">
             {addingSupplier ? (
               <div className="flex gap-2">
@@ -744,6 +791,68 @@ function PurchaseForm({
           </Field>
         </div>
 
+        {isReceipt && (
+          <div className="mb-4 rounded-xl border border-line bg-card p-4">
+            <p className="mb-2 text-sm font-semibold">Pembayaran</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setPaymentType("CASH")}
+                className={[
+                  "rounded-lg border px-3 py-1.5 text-sm font-medium transition",
+                  paymentType === "CASH"
+                    ? "border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-950/40 dark:text-brand-300"
+                    : "border-line text-ink-muted hover:bg-subtle",
+                ].join(" ")}
+              >
+                Tunai (lunas)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentType("CREDIT")}
+                className={[
+                  "rounded-lg border px-3 py-1.5 text-sm font-medium transition",
+                  paymentType === "CREDIT"
+                    ? "border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-950/40 dark:text-brand-300"
+                    : "border-line text-ink-muted hover:bg-subtle",
+                ].join(" ")}
+              >
+                Kredit / Tempo
+              </button>
+            </div>
+            {paymentType === "CREDIT" && (
+              <>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <Field label="Uang muka / DP (opsional)">
+                    <input
+                      value={downPayment}
+                      onChange={(e) => setDownPayment(e.target.value.replace(/[^\d]/g, ""))}
+                      inputMode="numeric"
+                      placeholder="0"
+                      className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-right tabular-nums text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                    />
+                  </Field>
+                  <Field label="Jatuh tempo (opsional)">
+                    <input
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="w-full rounded-lg border border-line bg-subtle px-3 py-2 text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+                    />
+                  </Field>
+                </div>
+                <p className="mt-2 text-xs text-ink-muted">
+                  Sisa{" "}
+                  <b className="tabular-nums text-amber-600 dark:text-amber-400">
+                    {formatRupiah(Math.max(0, total - (Number(downPayment) || 0)))}
+                  </b>{" "}
+                  dicatat sebagai hutang supplier.
+                </p>
+              </>
+            )}
+          </div>
+        )}
+
         <div className="relative mb-3">
           <Field label="Tambah barang">
             <Input value={search} onChange={setSearch} placeholder="Cari nama / SKU produk…" />
@@ -776,6 +885,8 @@ function PurchaseForm({
                 <th className="px-3 py-2.5 font-semibold">Satuan</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Qty</th>
                 <th className="px-3 py-2.5 text-right font-semibold">{unitCostLabel}</th>
+                {isReceipt && <th className="px-3 py-2.5 font-semibold">No. Batch</th>}
+                {isReceipt && <th className="px-3 py-2.5 font-semibold">Kedaluwarsa</th>}
                 <th className="px-3 py-2.5 text-right font-semibold">Subtotal</th>
                 <th className="px-3 py-2.5"></th>
               </tr>
@@ -783,7 +894,7 @@ function PurchaseForm({
             <tbody className="divide-y divide-line">
               {lines.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-ink-faint">
+                  <td colSpan={isReceipt ? 8 : 6} className="px-3 py-8 text-center text-ink-faint">
                     Belum ada barang. Cari &amp; pilih di atas.
                   </td>
                 </tr>
@@ -832,6 +943,28 @@ function PurchaseForm({
                         className="h-9 w-28 rounded-lg border border-line bg-subtle px-2 text-right text-sm tabular-nums outline-none focus:border-brand-500 focus:bg-card"
                       />
                     </td>
+                    {isReceipt && (
+                      <td className="px-3 py-2">
+                        <input
+                          value={l.batchNo ?? ""}
+                          onChange={(e) => patch(l.key, { batchNo: e.target.value })}
+                          placeholder="opsional"
+                          aria-label={`No. batch ${l.name}`}
+                          className="h-9 w-24 rounded-lg border border-line bg-subtle px-2 text-sm outline-none focus:border-brand-500 focus:bg-card"
+                        />
+                      </td>
+                    )}
+                    {isReceipt && (
+                      <td className="px-3 py-2">
+                        <input
+                          type="date"
+                          value={l.expiryDate ?? ""}
+                          onChange={(e) => patch(l.key, { expiryDate: e.target.value })}
+                          aria-label={`Tgl kedaluwarsa ${l.name}`}
+                          className="h-9 rounded-lg border border-line bg-subtle px-2 text-sm text-ink outline-none focus:border-brand-500 focus:bg-card"
+                        />
+                      </td>
+                    )}
                     <td className="px-3 py-2 text-right font-semibold tabular-nums">
                       {formatRupiah((Number(l.unitCost) || 0) * (Number(l.qty) || 0))}
                     </td>

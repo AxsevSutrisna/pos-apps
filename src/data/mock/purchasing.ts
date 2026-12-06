@@ -16,7 +16,7 @@ import { DEFAULT_WAREHOUSE_ID, uid } from "./helpers";
 
 export interface MockPurchasingContext {
   db: Store;
-  variantStockOf: (variantId: string) => number;
+  variantStockOf: (variantId: string, warehouseId?: string) => number;
 }
 
 type PurchasingSlice = Pick<
@@ -123,6 +123,9 @@ export function createMockPurchasingRepo({
         if (!db.variants.some((v) => v.id === l.variantId))
           throw new Error("Varian tidak ditemukan");
       }
+      // Validasi kredit sebelum ada mutasi (mock tak transaksional).
+      if ((input.paymentType ?? "CASH") === "CREDIT" && !input.supplierId)
+        throw new Error("Pembelian kredit butuh supplier untuk mencatat hutang.");
 
       const now = new Date();
       const iso = now.toISOString();
@@ -136,6 +139,7 @@ export function createMockPurchasingRepo({
       const number = purchaseNumber(now, seq);
       const purchaseId = uid();
       const userId = input.userId ?? null;
+      const warehouseId = input.warehouseId ?? DEFAULT_WAREHOUSE_ID;
 
       let total = 0;
       for (const l of lines) {
@@ -146,7 +150,7 @@ export function createMockPurchasingRepo({
         total += lineTotal;
         const variant = db.variants.find((v) => v.id === l.variantId)!;
         const product = db.products.find((p) => p.id === variant.productId);
-        // Rata-rata bergerak: baca stok terkini (termasuk baris sebelumnya).
+        // Rata-rata bergerak: baca stok terkini global (termasuk baris sebelumnya).
         const curStock = variantStockOf(l.variantId);
         const newStock = curStock + baseQty;
         const newCost =
@@ -162,7 +166,7 @@ export function createMockPurchasingRepo({
           id: uid(),
           productId: variant.productId,
           variantId: l.variantId,
-          warehouseId: DEFAULT_WAREHOUSE_ID,
+          warehouseId,
           type: "PURCHASE",
           qty: baseQty,
           ref: number,
@@ -182,6 +186,20 @@ export function createMockPurchasingRepo({
           lineTotal,
           avgCostAfter: newCost,
         });
+        // Batch & kedaluwarsa opsional (informatif) saat penerimaan.
+        const batchNo = l.batchNo?.trim() || null;
+        const expiryDate = l.expiryDate || null;
+        if (batchNo || expiryDate) {
+          db.stockBatches.push({
+            id: uid(),
+            variantId: l.variantId,
+            batchNo,
+            expiryDate,
+            qty: baseQty,
+            note: `Penerimaan ${number}`,
+            createdAt: iso,
+          });
+        }
       }
       db.purchases.push({
         id: purchaseId,
@@ -193,6 +211,23 @@ export function createMockPurchasingRepo({
         userId,
         poId: input.purchaseOrderId ?? null,
       });
+      // Hutang supplier bila pembelian kredit/tempo (sisa setelah uang muka).
+      const paymentType = input.paymentType ?? "CASH";
+      const downPayment = Math.max(0, Math.round(input.downPayment ?? 0));
+      const creditAmount = paymentType === "CREDIT" ? Math.max(0, total - downPayment) : 0;
+      if (creditAmount > 0) {
+        db.payables.push({
+          id: uid(),
+          supplierId: input.supplierId ?? null,
+          purchaseId,
+          amount: creditAmount,
+          paidAmount: 0,
+          status: "OPEN",
+          dueDate: input.dueDate ?? null,
+          createdAt: iso,
+          note: null,
+        });
+      }
       if (input.purchaseOrderId) {
         const po = db.purchaseOrders.find((o) => o.id === input.purchaseOrderId);
         if (po) po.status = "RECEIVED";

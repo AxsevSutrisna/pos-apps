@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAuth } from "@/app/auth";
+import { recordAudit } from "@/services/audit";
 import { formatRupiah } from "@/domain/format";
 import { ErrorState, Field, Input, Modal, ModalFooter } from "@/components";
 import type { ExpenseRow } from "@/domain/types";
@@ -23,6 +24,7 @@ function fmtDate(iso: string): string {
 }
 
 export function PengeluaranPage() {
+  const { user } = useAuth();
   const [days, setDays] = useState(7);
   const [rows, setRows] = useState<ExpenseRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,6 +70,14 @@ export function PengeluaranPage() {
     if (!confirmDelete) return;
     const repo = await getRepo();
     await repo.deleteExpense(confirmDelete.id);
+    await recordAudit({
+      userId: user?.id ?? null,
+      userName: user?.name ?? null,
+      action: "EXPENSE_DELETE",
+      detail: `${confirmDelete.category ?? "Pengeluaran"} · ${formatRupiah(confirmDelete.amount)}`,
+      refType: "EXPENSE",
+      refId: confirmDelete.id,
+    });
     setConfirmDelete(null);
     refresh();
   }
@@ -219,6 +229,13 @@ function ExpenseFormDialog({ onClose, onDone }: { onClose: () => void; onDone: (
       const repo = await getRepo();
       const at = date ? new Date(`${date}T00:00:00`).toISOString() : undefined;
       await repo.createExpense({ amount, category, note, at, userId: user?.id });
+      await recordAudit({
+        userId: user?.id ?? null,
+        userName: user?.name ?? null,
+        action: "EXPENSE_ADD",
+        detail: `${category.trim() || "Pengeluaran"} · ${formatRupiah(amount)}`,
+        refType: "EXPENSE",
+      });
       onDone();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Gagal menyimpan");

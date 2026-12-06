@@ -7,15 +7,20 @@
 // toko/satu pengguna, operasi berurutan sudah memadai.
 
 import Database from "@tauri-apps/plugin-sql";
+import type { Promo, PromoKind } from "@/domain/promo";
 import { buildSalesReport } from "@/domain/report";
 import { hashPin, verifyPin } from "@/services/pin";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
+  AuditLogRow,
   Customer,
   CustomerRow,
+  DeadStockRow,
   ExpenseRow,
   PayMethod,
+  PayablePaymentRow,
+  PayableRow,
   ReceivablePaymentRow,
   ReceivableRow,
   Permission,
@@ -23,9 +28,13 @@ import type {
   User,
 } from "@/domain/types";
 import type {
+  AuditEntryInput,
   NewCustomerInput,
   NewExpenseInput,
+  NewPromoInput,
   PayReceivableInput,
+  PaySupplierInput,
+  UpdatePromoInput,
   UpdateCustomerInput,
   NewUserInput,
   Repo,
@@ -217,6 +226,269 @@ export async function createSqliteRepo(): Promise<Repo> {
           );
         }
       }
+    },
+
+    // ---- Hutang supplier (accounts payable) ----
+    async listPayables(opts): Promise<PayableRow[]> {
+      const args: string[] = [];
+      const where: string[] = [];
+      if (opts?.supplierId) {
+        args.push(opts.supplierId);
+        where.push(`pb.supplierId = $${args.length}`);
+      }
+      if (opts?.status) {
+        args.push(opts.status);
+        where.push(`pb.status = $${args.length}`);
+      }
+      const sql =
+        `SELECT pb.id, pb.supplierId, s.name AS supplierName, pb.purchaseId, pu.number AS purchaseNumber,
+                pb.amount, pb.paidAmount, (pb.amount - pb.paidAmount) AS remaining,
+                pb.status, pb.dueDate, pb.createdAt, pb.note
+         FROM Payable pb
+         LEFT JOIN Supplier s ON s.id = pb.supplierId
+         LEFT JOIN Purchase pu ON pu.id = pb.purchaseId` +
+        (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
+        ` ORDER BY pb.status = 'PAID', pb.dueDate IS NULL, pb.dueDate ASC, pb.createdAt DESC`;
+      return db.select<PayableRow[]>(sql, args);
+    },
+
+    async listPayablePayments(payableId: string): Promise<PayablePaymentRow[]> {
+      return db.select<PayablePaymentRow[]>(
+        `SELECT pp.id, pp.at, pp.amount, pp.method, u.name AS userName, pp.note
+         FROM PayablePayment pp LEFT JOIN User u ON u.id = pp.userId
+         WHERE pp.payableId = $1 ORDER BY pp.at DESC`,
+        [payableId],
+      );
+    },
+
+    async paySupplier(input: PaySupplierInput): Promise<void> {
+      const rows = await db.select<{ amount: number; paidAmount: number; status: string }[]>(
+        "SELECT amount, paidAmount, status FROM Payable WHERE id = $1",
+        [input.payableId],
+      );
+      const pb = rows[0];
+      if (!pb) throw new Error("Hutang tidak ditemukan");
+      if (pb.status === "PAID") throw new Error("Hutang sudah lunas");
+      const amt = Math.round(input.amount || 0);
+      const remaining = pb.amount - pb.paidAmount;
+      if (amt <= 0) throw new Error("Nominal harus lebih dari nol");
+      if (amt > remaining) throw new Error(`Nominal melebihi sisa hutang (${remaining})`);
+      const iso = nowIso();
+      await db.execute(
+        "INSERT INTO PayablePayment (id, payableId, at, amount, method, userId, note) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        [uid(), input.payableId, iso, amt, input.method, input.userId ?? null, input.note ?? null],
+      );
+      const newPaid = pb.paidAmount + amt;
+      await db.execute(
+        "UPDATE Payable SET paidAmount = $1, status = $2 WHERE id = $3",
+        [newPaid, newPaid >= pb.amount ? "PAID" : "OPEN", input.payableId],
+      );
+    },
+
+    // ---- Jejak audit & persetujuan manajer ----
+    async logAudit(entry: AuditEntryInput): Promise<void> {
+      await db.execute(
+        `INSERT INTO AuditLog (id, at, userId, userName, action, detail, refType, refId, approvedBy)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          uid(),
+          nowIso(),
+          entry.userId ?? null,
+          entry.userName ?? null,
+          entry.action,
+          entry.detail ?? null,
+          entry.refType ?? null,
+          entry.refId ?? null,
+          entry.approvedBy ?? null,
+        ],
+      );
+    },
+
+    async listAuditLogs(opts): Promise<AuditLogRow[]> {
+      const args: (string | number)[] = [];
+      const where: string[] = [];
+      if (opts?.action) {
+        args.push(opts.action);
+        where.push(`action = $${args.length}`);
+      }
+      if (opts?.fromISO) {
+        args.push(opts.fromISO);
+        where.push(`at >= $${args.length}`);
+      }
+      if (opts?.toISO) {
+        args.push(opts.toISO);
+        where.push(`at <= $${args.length}`);
+      }
+      args.push(Math.max(1, Math.round(opts?.limit ?? 200)));
+      const sql =
+        `SELECT id, at, userId, userName, action, detail, refType, refId, approvedBy
+         FROM AuditLog` +
+        (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
+        ` ORDER BY at DESC LIMIT $${args.length}`;
+      return db.select<AuditLogRow[]>(sql, args);
+    },
+
+    async verifyManagerPin(pin: string): Promise<{ id: string; name: string } | null> {
+      const permMap = await permissionsByRole();
+      const rows = await db.select<
+        { id: string; name: string; pinHash: string; roleId: string | null; isSuperadmin: number }[]
+      >(
+        `SELECT u.id, u.name, u.pinHash, u.roleId, r.isSuperadmin AS isSuperadmin
+         FROM User u LEFT JOIN Role r ON r.id = u.roleId
+         WHERE u.isActive = 1`,
+      );
+      for (const u of rows) {
+        const isManager =
+          !!u.isSuperadmin || (u.roleId ? (permMap.get(u.roleId) ?? []).includes("pengaturan.manage") : false);
+        if (!isManager) continue;
+        if (await verifyPin(pin, u.pinHash)) return { id: u.id, name: u.name };
+      }
+      return null;
+    },
+
+    // ---- Promo (diskon otomatis & voucher) ----
+    async listPromos(opts): Promise<Promo[]> {
+      type PromoDbRow = {
+        id: string;
+        name: string;
+        kind: PromoKind;
+        value: number;
+        minSpend: number;
+        maxDiscount: number;
+        code: string | null;
+        startDate: string | null;
+        endDate: string | null;
+        daysOfWeek: string | null;
+        startTime: string | null;
+        endTime: string | null;
+        priority: number;
+        isActive: number;
+        createdAt: string;
+      };
+      const rows = await db.select<PromoDbRow[]>(
+        `SELECT id, name, kind, value, minSpend, maxDiscount, code, startDate, endDate,
+                daysOfWeek, startTime, endTime, priority, isActive, createdAt
+         FROM Promo${opts?.activeOnly ? " WHERE isActive = 1" : ""}
+         ORDER BY priority DESC, createdAt DESC`,
+      );
+      return rows.map((r) => ({
+        ...r,
+        isActive: !!r.isActive,
+        daysOfWeek: r.daysOfWeek
+          ? r.daysOfWeek.split(",").map(Number).filter((n) => !Number.isNaN(n))
+          : [],
+      }));
+    },
+
+    async createPromo(input: NewPromoInput): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama promo wajib diisi");
+      if (!(input.value > 0)) throw new Error("Nilai promo harus lebih dari nol");
+      const id = uid();
+      await db.execute(
+        `INSERT INTO Promo (id, name, kind, value, minSpend, maxDiscount, code, startDate, endDate,
+                            daysOfWeek, startTime, endTime, priority, isActive, createdAt)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+        [
+          id,
+          name,
+          input.kind,
+          Math.round(input.value),
+          Math.max(0, Math.round(input.minSpend ?? 0)),
+          Math.max(0, Math.round(input.maxDiscount ?? 0)),
+          input.code?.trim() || null,
+          input.startDate || null,
+          input.endDate || null,
+          (input.daysOfWeek ?? []).join(","),
+          input.startTime || null,
+          input.endTime || null,
+          Math.round(input.priority ?? 0),
+          input.isActive === false ? 0 : 1,
+          nowIso(),
+        ],
+      );
+      return id;
+    },
+
+    async updatePromo(input: UpdatePromoInput): Promise<void> {
+      const sets: string[] = [];
+      const args: (string | number | null)[] = [];
+      const add = (col: string, val: string | number | null) => {
+        args.push(val);
+        sets.push(`${col} = $${args.length}`);
+      };
+      if (input.name !== undefined) add("name", input.name.trim());
+      if (input.kind !== undefined) add("kind", input.kind);
+      if (input.value !== undefined) add("value", Math.round(input.value));
+      if (input.minSpend !== undefined) add("minSpend", Math.max(0, Math.round(input.minSpend)));
+      if (input.maxDiscount !== undefined) add("maxDiscount", Math.max(0, Math.round(input.maxDiscount)));
+      if (input.code !== undefined) add("code", input.code?.trim() || null);
+      if (input.startDate !== undefined) add("startDate", input.startDate || null);
+      if (input.endDate !== undefined) add("endDate", input.endDate || null);
+      if (input.daysOfWeek !== undefined) add("daysOfWeek", input.daysOfWeek.join(","));
+      if (input.startTime !== undefined) add("startTime", input.startTime || null);
+      if (input.endTime !== undefined) add("endTime", input.endTime || null);
+      if (input.priority !== undefined) add("priority", Math.round(input.priority));
+      if (input.isActive !== undefined) add("isActive", input.isActive ? 1 : 0);
+      if (!sets.length) return;
+      args.push(input.id);
+      await db.execute(`UPDATE Promo SET ${sets.join(", ")} WHERE id = $${args.length}`, args);
+    },
+
+    async deletePromo(id: string): Promise<void> {
+      await db.execute("DELETE FROM Promo WHERE id = $1", [id]);
+    },
+
+    // ---- Stok mati (slow-moving) ----
+    async listDeadStock(opts): Promise<DeadStockRow[]> {
+      const days = Math.max(1, Math.round(opts?.days ?? 60));
+      const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+      const rows = await db.select<
+        {
+          variantId: string;
+          productName: string;
+          variantName: string | null;
+          sku: string | null;
+          categoryName: string | null;
+          unit: string;
+          costPrice: number;
+          stock: number;
+          lastSoldAt: string | null;
+        }[]
+      >(
+        `SELECT v.id AS variantId, p.name AS productName, v.name AS variantName, v.sku,
+                c.name AS categoryName, p.unit AS unit, v.costPrice,
+                COALESCE((SELECT SUM(m.qty) FROM StockMovement m WHERE m.variantId = v.id), 0) AS stock,
+                (SELECT MAX(s.at) FROM SaleItem si JOIN Sale s ON s.id = si.saleId
+                   WHERE si.variantId = v.id AND s.status IN ('COMPLETED', 'RETURNED')) AS lastSoldAt
+         FROM ProductVariant v
+         JOIN Product p ON p.id = v.productId
+         LEFT JOIN Category c ON c.id = p.categoryId
+         WHERE v.isActive = 1 AND p.isActive = 1`,
+      );
+      const now = Date.now();
+      return rows
+        .filter((r) => r.stock > 0 && (r.lastSoldAt == null || r.lastSoldAt < cutoff))
+        .map((r) => ({
+          variantId: r.variantId,
+          productName: r.productName,
+          variantName: r.variantName && r.variantName !== "Default" ? r.variantName : null,
+          sku: r.sku,
+          categoryName: r.categoryName,
+          unit: r.unit,
+          stock: r.stock,
+          costPrice: r.costPrice,
+          stockValue: r.stock * r.costPrice,
+          lastSoldAt: r.lastSoldAt,
+          daysSinceSold: r.lastSoldAt
+            ? Math.floor((now - new Date(r.lastSoldAt).getTime()) / 86_400_000)
+            : null,
+        }))
+        .sort(
+          (a, b) =>
+            (b.daysSinceSold ?? Infinity) - (a.daysSinceSold ?? Infinity) ||
+            b.stockValue - a.stockValue,
+        );
     },
 
     // ---- Pengeluaran operasional ----

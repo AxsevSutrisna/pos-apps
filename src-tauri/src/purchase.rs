@@ -60,11 +60,41 @@ pub struct VariantCostIn {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StockBatchIn {
+    id: String,
+    variant_id: String,
+    batch_no: Option<String>,
+    expiry_date: Option<String>,
+    qty: i64,
+    note: Option<String>,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayableIn {
+    id: String,
+    supplier_id: String,
+    purchase_id: String,
+    amount: i64,
+    due_date: Option<String>,
+    created_at: String,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct CreatePurchasePayload {
     purchase: PurchaseIn,
     items: Vec<PurchaseItemIn>,
     movements: Vec<MovementIn>,
     variant_costs: Vec<VariantCostIn>,
+    // Batch/kedaluwarsa opsional per penerimaan (default kosong agar kompatibel).
+    #[serde(default)]
+    batches: Vec<StockBatchIn>,
+    // Hutang supplier bila pembelian kredit/tempo (default kosong).
+    #[serde(default)]
+    payable: Option<PayableIn>,
 }
 
 #[tauri::command]
@@ -144,6 +174,42 @@ pub async fn create_purchase_tx(
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+    }
+
+    // Batch & tanggal kedaluwarsa (bila kasir mengisi) — informatif, 1 baris per item.
+    for b in &payload.batches {
+        sqlx::query(
+            "INSERT INTO StockBatch (id, variantId, batchNo, expiryDate, qty, note, createdAt) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(b.id.clone())
+        .bind(b.variant_id.clone())
+        .bind(b.batch_no.clone())
+        .bind(b.expiry_date.clone())
+        .bind(b.qty)
+        .bind(b.note.clone())
+        .bind(b.created_at.clone())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // Hutang supplier (accounts payable) bila pembelian kredit — atomik bersama pembeliannya.
+    if let Some(pb) = &payload.payable {
+        sqlx::query(
+            "INSERT INTO Payable (id, supplierId, purchaseId, amount, paidAmount, status, dueDate, createdAt, note) \
+             VALUES (?, ?, ?, ?, 0, 'OPEN', ?, ?, ?)",
+        )
+        .bind(pb.id.clone())
+        .bind(pb.supplier_id.clone())
+        .bind(pb.purchase_id.clone())
+        .bind(pb.amount)
+        .bind(pb.due_date.clone())
+        .bind(pb.created_at.clone())
+        .bind(pb.note.clone())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     }
 
     // Bila penerimaan berasal dari PO, tandai PO selesai diterima.

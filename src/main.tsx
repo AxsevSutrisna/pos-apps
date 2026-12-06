@@ -12,10 +12,13 @@ import { KasirPage } from "@/features/pos/KasirPage";
 import { RiwayatPage } from "@/features/riwayat/RiwayatPage";
 import { ShiftPage } from "@/features/shift/ShiftPage";
 import { PelangganPage } from "@/features/pelanggan/PelangganPage";
+import { HutangPage } from "@/features/hutang/HutangPage";
+import { PromoPage } from "@/features/promo/PromoPage";
 import { PengeluaranPage } from "@/features/pengeluaran/PengeluaranPage";
 import { ProdukPage } from "@/features/produk/ProdukPage";
 import { StokPage } from "@/features/stok/StokPage";
 import { ReorderPage } from "@/features/reorder/ReorderPage";
+import { DeadStockPage } from "@/features/deadstock/DeadStockPage";
 import { OpnamePage } from "@/features/opname/OpnamePage";
 import { SusutPage } from "@/features/susut/SusutPage";
 import { KadaluwarsaPage } from "@/features/kadaluwarsa/KadaluwarsaPage";
@@ -26,6 +29,7 @@ import { StrukPage } from "@/features/struk/StrukPage";
 import { LaporanPage } from "@/features/laporan/LaporanPage";
 import { PenggunaPage } from "@/features/pengguna/PenggunaPage";
 import { PeranPage } from "@/features/peran/PeranPage";
+import { AuditPage } from "@/features/audit/AuditPage";
 
 // HashRouter: aman di dalam shell Tauri (URL protokol kustom tanpa server).
 // Setiap rute dibatasi oleh permission (lihat domain/rbac.ts).
@@ -89,6 +93,14 @@ const router = createHashRouter([
         ),
       },
       {
+        path: "/stok-mati",
+        element: (
+          <Protected permission="produk.view">
+            <DeadStockPage />
+          </Protected>
+        ),
+      },
+      {
         path: "/opname",
         element: (
           <Protected permission="produk.manage">
@@ -145,6 +157,22 @@ const router = createHashRouter([
         ),
       },
       {
+        path: "/hutang",
+        element: (
+          <Protected permission="pembelian.manage">
+            <HutangPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/promo",
+        element: (
+          <Protected permission="pengaturan.manage">
+            <PromoPage />
+          </Protected>
+        ),
+      },
+      {
         path: "/pengeluaran",
         element: (
           <Protected permission="laporan.view">
@@ -181,6 +209,14 @@ const router = createHashRouter([
         element: (
           <Protected permission="roles.manage">
             <PeranPage />
+          </Protected>
+        ),
+      },
+      {
+        path: "/audit",
+        element: (
+          <Protected permission="users.manage">
+            <AuditPage />
           </Protected>
         ),
       },

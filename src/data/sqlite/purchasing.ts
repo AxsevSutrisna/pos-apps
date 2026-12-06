@@ -210,6 +210,25 @@ export function createPurchasingRepo({ db }: SqliteContext): PurchasingSlice {
         costPrice: r.cost,
       }));
 
+      // Hutang supplier bila pembelian kredit/tempo (sisa setelah uang muka).
+      const paymentType = input.paymentType ?? "CASH";
+      if (paymentType === "CREDIT" && !input.supplierId)
+        throw new Error("Pembelian kredit butuh supplier untuk mencatat hutang.");
+      const downPayment = Math.max(0, Math.round(input.downPayment ?? 0));
+      const creditAmount = paymentType === "CREDIT" ? Math.max(0, total - downPayment) : 0;
+      const payable =
+        creditAmount > 0
+          ? {
+              id: uid(),
+              supplierId: input.supplierId,
+              purchaseId,
+              amount: creditAmount,
+              dueDate: input.dueDate ?? null,
+              createdAt: iso,
+              note: null,
+            }
+          : null;
+
       await invoke("create_purchase_tx", {
         payload: {
           purchase: {
@@ -227,6 +246,7 @@ export function createPurchasingRepo({ db }: SqliteContext): PurchasingSlice {
           movements: movementRows,
           variantCosts,
           batches: batchRows,
+          payable,
         },
       });
 

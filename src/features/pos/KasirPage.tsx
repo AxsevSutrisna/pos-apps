@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { calcTotals, lineTotal, type CartLine } from "@/domain/cart";
+import { applyVoucher, bestAutoPromo, type Promo } from "@/domain/promo";
 import { formatRupiah } from "@/domain/format";
 import { formatReceiptText, type ReceiptData } from "@/domain/receipt";
 import { printReceiptWithPrefs } from "@/services/printing";
@@ -31,16 +32,25 @@ const lineKey = (variantId: string, unitName: string) => `${variantId}|${unitNam
 export function KasirPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  // Gudang aktif disimpan per-perangkat ("" = semua gudang / default global).
+  const [warehouseId, setWarehouseId] = useState<string>(() => {
+    try {
+      return localStorage.getItem("pos.warehouseId") || "";
+    } catch {
+      return "";
+    }
+  });
   const { data: store } = useAsyncData(() => getRepo().then((r) => r.getStore()));
   const { data: printer } = useAsyncData(() =>
     getRepo().then((r) => r.getPrinterConfig()),
   );
+  const { data: warehouses } = useAsyncData(() => getRepo().then((r) => r.listWarehouses()));
   const {
     data: products,
     loading: productsLoading,
     reload: reloadProducts,
     error: productsError,
-  } = useAsyncData(() => getRepo().then((r) => r.listCatalog()));
+  } = useAsyncData(() => getRepo().then((r) => r.listCatalog(warehouseId || undefined)));
   const { data: groups } = useAsyncData(() => getRepo().then((r) => r.listCustomerGroups()));
   const { data: receiptCfg } = useAsyncData(() => getRepo().then((r) => r.getReceiptConfig()));
   const { data: printPrefs } = useAsyncData(() => getRepo().then((r) => r.getPrintPrefs()));
@@ -52,6 +62,9 @@ export function KasirPage() {
   });
   const { data: held, reload: reloadHeld } = useAsyncData(() =>
     getRepo().then((r) => r.listHeldSales()),
+  );
+  const { data: promos } = useAsyncData(() =>
+    getRepo().then((r) => r.listPromos({ activeOnly: true })),
   );
 
   const [lines, setLines] = useState<CartLine[]>([]);
@@ -67,12 +80,31 @@ export function KasirPage() {
   const [customer, setCustomer] = useState<CustomerRow | null>(null);
   const [customerPickOpen, setCustomerPickOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // Voucher yang diterapkan (promo bertipe kode). Dihitung ulang reaktif terhadap keranjang.
+  const [voucherPromo, setVoucherPromo] = useState<Promo | null>(null);
+  const [voucherOpen, setVoucherOpen] = useState(false);
+  const [voucherCode, setVoucherCode] = useState("");
+  const [voucherError, setVoucherError] = useState<string | null>(null);
 
   // Pilih grup harga default begitu daftar grup termuat.
   useEffect(() => {
     if (!groupId && groups && groups.length)
       setGroupId(groups.find((g) => g.isDefault)?.id ?? groups[0].id);
   }, [groups, groupId]);
+
+  // Bila gudang tersimpan sudah tak ada lagi, kembali ke "semua gudang".
+  useEffect(() => {
+    if (warehouseId && warehouses && !warehouses.some((w) => w.id === warehouseId)) {
+      setWarehouseId("");
+      try {
+        localStorage.removeItem("pos.warehouseId");
+      } catch {
+        /* abaikan */
+      }
+      reloadProducts();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [warehouses]);
 
   // Indeks varian (dengan override harga) untuk resolusi harga & re-pricing.
   const variantIndex = useMemo(() => {
@@ -95,8 +127,47 @@ export function KasirPage() {
     () => lines.reduce((s, l) => s + lineTotal(l), 0),
     [lines],
   );
-  const orderDiscountRp = Math.min(rawOrderDiscount, netAfterLineDiscounts);
+  // Diskon nota manual (dari editor), dipisah dari promo/voucher untuk tampilan.
+  const manualOrderDiscountRp = Math.min(rawOrderDiscount, netAfterLineDiscounts);
+  // Promo otomatis terbaik atas nilai belanja setelah diskon baris.
+  const autoPromo = useMemo(
+    () => bestAutoPromo(promos ?? [], netAfterLineDiscounts, new Date()),
+    [promos, netAfterLineDiscounts],
+  );
+  // Voucher: dihitung ulang reaktif; otomatis gugur bila syarat tak lagi terpenuhi.
+  const voucherResult = useMemo(
+    () =>
+      voucherPromo
+        ? applyVoucher([voucherPromo], voucherPromo.code ?? "", netAfterLineDiscounts, new Date())
+        : null,
+    [voucherPromo, netAfterLineDiscounts],
+  );
+  const voucherDiscount = voucherResult?.ok ? voucherResult.discount : 0;
+  const promoDiscountRp = (autoPromo?.discount ?? 0) + voucherDiscount;
+  // Gabungan diskon nota (manual + promo + voucher), dibatasi nilai belanja.
+  const orderDiscountRp = Math.min(
+    manualOrderDiscountRp + promoDiscountRp,
+    netAfterLineDiscounts,
+  );
   const totals = useMemo(() => calcTotals(lines, orderDiscountRp), [lines, orderDiscountRp]);
+
+  function applyVoucherCode() {
+    setVoucherError(null);
+    const res = applyVoucher(promos ?? [], voucherCode, netAfterLineDiscounts, new Date());
+    if (!res.ok) {
+      setVoucherError(res.error);
+      return;
+    }
+    setVoucherPromo(res.promo);
+    setVoucherCode("");
+    setVoucherOpen(false);
+  }
+  function clearVoucher() {
+    setVoucherPromo(null);
+    setVoucherCode("");
+    setVoucherError(null);
+    setVoucherOpen(false);
+  }
   const itemCount = useMemo(() => lines.reduce((s, l) => s + l.qty, 0), [lines]);
 
   const focusSearch = () => searchRef.current?.focus();
@@ -146,7 +217,7 @@ export function KasirPage() {
     if (!code) return;
     try {
       const repo = await getRepo();
-      const variant = await repo.findVariantByCode(code);
+      const variant = await repo.findVariantByCode(code, warehouseId || undefined);
       if (variant) {
         addToCart(variant, { name: variant.unit, factor: 1 });
         setQuery("");
@@ -202,6 +273,7 @@ export function KasirPage() {
     setDiscountKey(null);
     setRawOrderDiscount(0);
     setOrderDiscountOpen(false);
+    clearVoucher();
   }
 
   // Terapkan diskon (Rupiah) pada satu baris keranjang; 0 menghapus diskon.
@@ -225,7 +297,8 @@ export function KasirPage() {
       await repo.holdSale({
         label: label || null,
         groupId,
-        orderDiscount: orderDiscountRp,
+        // Simpan hanya diskon nota manual; promo & voucher dihitung ulang saat dipanggil.
+        orderDiscount: manualOrderDiscountRp,
         cashierId: user?.id,
         items: lines,
       });
@@ -267,6 +340,18 @@ export function KasirPage() {
     const repo = await getRepo();
     await repo.deleteHeldSale(id);
     reloadHeld();
+  }
+
+  // Ganti gudang aktif → muat ulang katalog (stok per gudang terpilih).
+  function changeWarehouse(id: string) {
+    setWarehouseId(id);
+    try {
+      if (id) localStorage.setItem("pos.warehouseId", id);
+      else localStorage.removeItem("pos.warehouseId");
+    } catch {
+      /* abaikan */
+    }
+    reloadProducts();
   }
 
   // Ganti tingkat harga → hitung ulang harga semua baris di keranjang.
@@ -316,6 +401,7 @@ export function KasirPage() {
         payments,
         cashierId: user?.id,
         customerId: customer?.id ?? null,
+        warehouseId: warehouseId || undefined,
       });
 
       const data: ReceiptData = {
@@ -556,6 +642,25 @@ export function KasirPage() {
             )}
           </div>
 
+          {warehouses && warehouses.length > 1 && (
+            <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+              <span className="text-xs font-medium text-ink-muted">Gudang</span>
+              <select
+                value={warehouseId}
+                onChange={(e) => changeWarehouse(e.target.value)}
+                aria-label="Gudang aktif"
+                className="flex-1 rounded-lg border border-line bg-subtle px-2 py-1.5 text-sm text-ink outline-none transition focus:border-brand-500 focus:bg-card"
+              >
+                <option value="">Semua gudang</option>
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {groups && groups.length > 1 && (
             <div className="flex items-center gap-2 border-b border-line px-4 py-2">
               <span className="text-xs font-medium text-ink-muted">Tingkat harga</span>
@@ -680,19 +785,19 @@ export function KasirPage() {
                   {orderDiscountOpen ? (
                     <InlineDiscountEditor
                       gross={netAfterLineDiscounts}
-                      current={orderDiscountRp}
+                      current={manualOrderDiscountRp}
                       onApply={(v) => {
                         setRawOrderDiscount(v);
                         setOrderDiscountOpen(false);
                       }}
                       onCancel={() => setOrderDiscountOpen(false)}
                     />
-                  ) : orderDiscountRp > 0 ? (
+                  ) : manualOrderDiscountRp > 0 ? (
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-ink-muted">Diskon nota</span>
                       <div className="flex items-center gap-2">
                         <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium tabular-nums text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                          −{formatRupiah(orderDiscountRp)}
+                          −{formatRupiah(manualOrderDiscountRp)}
                         </span>
                         <button
                           type="button"
@@ -719,6 +824,94 @@ export function KasirPage() {
                       + Diskon nota
                       <Kbd>F9</Kbd>
                     </button>
+                  )}
+                </div>
+              )}
+              {lines.length > 0 && autoPromo && (
+                <div className="flex items-center justify-between py-0.5 text-xs">
+                  <span className="truncate text-ink-muted">Promo: {autoPromo.promo.name}</span>
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-medium tabular-nums text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                    −{formatRupiah(autoPromo.discount)}
+                  </span>
+                </div>
+              )}
+              {lines.length > 0 && (
+                <div className="py-0.5">
+                  {voucherOpen ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={voucherCode}
+                        onChange={(e) => setVoucherCode(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            applyVoucherCode();
+                          }
+                        }}
+                        placeholder="Kode voucher"
+                        autoFocus
+                        className="h-8 flex-1 rounded-lg border border-line bg-subtle px-2 text-xs uppercase outline-none focus:border-brand-500 focus:bg-card"
+                      />
+                      <button
+                        type="button"
+                        onClick={applyVoucherCode}
+                        className="h-8 shrink-0 rounded-lg bg-brand-600 px-3 text-xs font-semibold text-white transition hover:bg-brand-700"
+                      >
+                        Terapkan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVoucherOpen(false);
+                          setVoucherError(null);
+                        }}
+                        className="h-8 shrink-0 rounded-lg border border-line px-2 text-xs"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : voucherResult?.ok ? (
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="truncate text-ink-muted">
+                        Voucher {voucherPromo?.code}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-medium tabular-nums text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                          −{formatRupiah(voucherDiscount)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={clearVoucher}
+                          className="font-medium text-ink-faint transition hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    </div>
+                  ) : voucherPromo ? (
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-amber-600 dark:text-amber-400">
+                        Voucher {voucherPromo.code} tidak berlaku
+                      </span>
+                      <button
+                        type="button"
+                        onClick={clearVoucher}
+                        className="font-medium text-ink-faint transition hover:text-red-600 dark:hover:text-red-400"
+                      >
+                        Hapus
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setVoucherOpen(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-faint transition hover:text-brand-600 dark:hover:text-brand-400"
+                    >
+                      + Voucher
+                    </button>
+                  )}
+                  {voucherError && (
+                    <p className="mt-1 text-xs text-red-600 dark:text-red-400">{voucherError}</p>
                   )}
                 </div>
               )}

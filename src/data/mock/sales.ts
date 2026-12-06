@@ -21,7 +21,7 @@ import { DEFAULT_WAREHOUSE_ID, uid } from "./helpers";
 
 export interface MockSalesContext {
   db: Store;
-  variantStockOf: (variantId: string) => number;
+  variantStockOf: (variantId: string, warehouseId?: string) => number;
 }
 
 type SalesSlice = Pick<
@@ -53,11 +53,12 @@ export function createMockSalesRepo({ db, variantStockOf }: MockSalesContext): S
         e.qty += l.qty * (l.unitFactor || 1); // kebutuhan dalam satuan dasar
         need.set(l.variantId, e);
       }
+      const warehouseId = input.warehouseId ?? DEFAULT_WAREHOUSE_ID;
       const shortages: string[] = [];
       for (const [vid, n] of need) {
         if (!db.variants.some((v) => v.id === vid))
           throw new Error(`Varian "${n.name}" tidak ditemukan`);
-        const stock = variantStockOf(vid);
+        const stock = variantStockOf(vid, warehouseId);
         if (n.qty > stock) shortages.push(`${n.name} (minta ${n.qty}, stok ${stock})`);
       }
       if (shortages.length)
@@ -135,7 +136,7 @@ export function createMockSalesRepo({ db, variantStockOf }: MockSalesContext): S
           id: uid(),
           productId: si.productId,
           variantId: l.variantId,
-          warehouseId: DEFAULT_WAREHOUSE_ID,
+          warehouseId,
           type: "SALE",
           qty: -(l.qty * factor), // kurangi stok dalam satuan dasar
           ref: number,

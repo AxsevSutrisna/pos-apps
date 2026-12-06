@@ -3,6 +3,7 @@
 // UI & fitur bergantung pada antarmuka ini, bukan implementasinya.
 
 import type { CartLine } from "@/domain/cart";
+import type { Promo, PromoKind } from "@/domain/promo";
 import type {
   AdjustmentRow,
   Barcode,
@@ -11,11 +12,16 @@ import type {
   CashSessionSummary,
   Category,
   Customer,
+  AuditLogRow,
   CustomerGroup,
   CustomerRow,
+  DeadStockRow,
   ExpenseRow,
   HeldSaleRow,
   PayMethod,
+  PayablePaymentRow,
+  PayableRow,
+  PayableStatus,
   ReceivablePaymentRow,
   ReceivableRow,
   ReceivableStatus,
@@ -135,6 +141,10 @@ export interface CreatePurchaseInput {
   userId?: string;
   purchaseOrderId?: string | null; // bila penerimaan berasal dari sebuah PO
   items: PurchaseLineInput[];
+  // Pembelian kredit/tempo (hutang supplier). Default CASH (lunas).
+  paymentType?: "CASH" | "CREDIT";
+  downPayment?: number; // uang muka opsional saat kredit (sisanya jadi hutang)
+  dueDate?: string | null; // YYYY-MM-DD jatuh tempo opsional
 }
 
 /** Satu baris hitung fisik stok opname (dalam satuan dasar). */
@@ -247,12 +257,46 @@ export interface PayReceivableInput {
   userId?: string | null;
   note?: string | null;
 }
+export interface PaySupplierInput {
+  payableId: string;
+  amount: number;
+  method: PayMethod;
+  userId?: string | null;
+  note?: string | null;
+}
 export interface NewExpenseInput {
   amount: number;
   category?: string | null;
   note?: string | null;
   at?: string;
   userId?: string | null;
+}
+export interface AuditEntryInput {
+  userId?: string | null;
+  userName?: string | null;
+  action: string;
+  detail?: string | null;
+  refType?: string | null;
+  refId?: string | null;
+  approvedBy?: string | null;
+}
+export interface NewPromoInput {
+  name: string;
+  kind: PromoKind;
+  value: number;
+  minSpend?: number;
+  maxDiscount?: number;
+  code?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  daysOfWeek?: number[];
+  startTime?: string | null;
+  endTime?: string | null;
+  priority?: number;
+  isActive?: boolean;
+}
+export interface UpdatePromoInput extends Partial<NewPromoInput> {
+  id: string;
 }
 export interface NewBatchInput {
   variantId: string;
@@ -373,6 +417,27 @@ export interface Repo {
   listReceivables(opts?: { customerId?: string; status?: ReceivableStatus }): Promise<ReceivableRow[]>;
   listReceivablePayments(receivableId: string): Promise<ReceivablePaymentRow[]>;
   payReceivable(input: PayReceivableInput): Promise<void>;
+  // --- Hutang supplier (accounts payable) ---
+  listPayables(opts?: { supplierId?: string; status?: PayableStatus }): Promise<PayableRow[]>;
+  listPayablePayments(payableId: string): Promise<PayablePaymentRow[]>;
+  paySupplier(input: PaySupplierInput): Promise<void>;
+  // --- Jejak audit & persetujuan manajer ---
+  logAudit(entry: AuditEntryInput): Promise<void>;
+  listAuditLogs(opts?: {
+    limit?: number;
+    action?: string;
+    fromISO?: string;
+    toISO?: string;
+  }): Promise<AuditLogRow[]>;
+  /** Verifikasi PIN manajer (superadmin / punya izin pengaturan). Null bila gagal. */
+  verifyManagerPin(pin: string): Promise<{ id: string; name: string } | null>;
+  // --- Promo (diskon otomatis & voucher) ---
+  listPromos(opts?: { activeOnly?: boolean }): Promise<Promo[]>;
+  createPromo(input: NewPromoInput): Promise<string>;
+  updatePromo(input: UpdatePromoInput): Promise<void>;
+  deletePromo(id: string): Promise<void>;
+  // --- Stok mati (slow-moving): stok > 0 tanpa penjualan dalam N hari ---
+  listDeadStock(opts?: { days?: number }): Promise<DeadStockRow[]>;
   // --- Pengeluaran operasional ---
   listExpenses(opts?: { fromISO?: string; toISO?: string; limit?: number }): Promise<ExpenseRow[]>;
   createExpense(input: NewExpenseInput): Promise<string>;

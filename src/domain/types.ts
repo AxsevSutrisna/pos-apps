@@ -357,6 +357,64 @@ export interface ReceivablePaymentRow {
   note: string | null;
 }
 
+// ---- Hutang supplier (accounts payable) ----
+
+export type PayableStatus = "OPEN" | "PAID";
+
+export interface PayableRow {
+  id: string;
+  supplierId: string | null;
+  supplierName: string | null;
+  purchaseId: string | null;
+  purchaseNumber: string | null;
+  amount: number;
+  paidAmount: number;
+  remaining: number;
+  status: PayableStatus;
+  dueDate: string | null;
+  createdAt: string;
+  note: string | null;
+}
+
+export interface PayablePaymentRow {
+  id: string;
+  at: string;
+  amount: number;
+  method: PayMethod;
+  userName: string | null;
+  note: string | null;
+}
+
+// ---- Jejak audit (audit log) ----
+
+export interface AuditLogRow {
+  id: string;
+  at: string;
+  userId: string | null;
+  userName: string | null;
+  action: string;
+  detail: string | null;
+  refType: string | null;
+  refId: string | null;
+  approvedBy: string | null;
+}
+
+// ---- Stok mati (slow-moving) ----
+
+export interface DeadStockRow {
+  variantId: string;
+  productName: string;
+  variantName: string | null;
+  sku: string | null;
+  categoryName: string | null;
+  unit: string;
+  stock: number;
+  costPrice: number;
+  stockValue: number; // stok × HPP
+  lastSoldAt: string | null; // null = belum pernah terjual
+  daysSinceSold: number | null; // null = belum pernah terjual
+}
+
 // ---- Pengeluaran ----
 
 export interface ExpenseRow {

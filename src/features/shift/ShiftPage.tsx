@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { getRepo } from "@/data/repo";
 import { useAuth } from "@/app/auth";
+import { recordAudit } from "@/services/audit";
 import { formatRupiah } from "@/domain/format";
 import { formatZReportText, type ZReportData } from "@/domain/receipt";
 import { printReceiptSystem, printZReportWithPrefs } from "@/services/printing";
@@ -199,6 +200,7 @@ export function ShiftPage() {
       {openShift && (
         <OpenShiftDialog
           userId={user?.id}
+          userName={user?.name}
           onClose={() => setOpenShift(false)}
           onDone={() => {
             setOpenShift(false);
@@ -210,6 +212,7 @@ export function ShiftPage() {
         <MovementDialog
           type={moveType}
           userId={user?.id}
+          userName={user?.name}
           onClose={() => setMoveType(null)}
           onDone={() => {
             setMoveType(null);
@@ -221,6 +224,7 @@ export function ShiftPage() {
         <CloseShiftDialog
           expected={active.expectedCash}
           userId={user?.id}
+          userName={user?.name}
           onClose={() => setCloseShift(false)}
           onDone={() => {
             const closedId = active.session.id;
@@ -390,10 +394,12 @@ function MoneyInput({
 
 function OpenShiftDialog({
   userId,
+  userName,
   onClose,
   onDone,
 }: {
   userId?: string;
+  userName?: string;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -409,6 +415,13 @@ function OpenShiftDialog({
     try {
       const repo = await getRepo();
       await repo.openCashSession({ openingFloat: amount, userId, note: note.trim() || null });
+      await recordAudit({
+        userId: userId ?? null,
+        userName: userName ?? null,
+        action: "SHIFT_OPEN",
+        detail: `Modal awal ${formatRupiah(amount)}`,
+        refType: "SHIFT",
+      });
       onDone();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Gagal membuka shift");
@@ -444,11 +457,13 @@ function OpenShiftDialog({
 function MovementDialog({
   type,
   userId,
+  userName,
   onClose,
   onDone,
 }: {
   type: CashMovementType;
   userId?: string;
+  userName?: string;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -465,6 +480,13 @@ function MovementDialog({
     try {
       const repo = await getRepo();
       await repo.addCashMovement({ type, amount, note: note.trim() || null, userId });
+      await recordAudit({
+        userId: userId ?? null,
+        userName: userName ?? null,
+        action: isIn ? "CASH_IN" : "CASH_OUT",
+        detail: `${formatRupiah(amount)}${note.trim() ? ` · ${note.trim()}` : ""}`,
+        refType: "SHIFT",
+      });
       onDone();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Gagal menyimpan");
@@ -500,11 +522,13 @@ function MovementDialog({
 function CloseShiftDialog({
   expected,
   userId,
+  userName,
   onClose,
   onDone,
 }: {
   expected: number;
   userId?: string;
+  userName?: string;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -521,6 +545,13 @@ function CloseShiftDialog({
     try {
       const repo = await getRepo();
       await repo.closeCashSession({ countedCash: counted, note: note.trim() || null, userId });
+      await recordAudit({
+        userId: userId ?? null,
+        userName: userName ?? null,
+        action: "SHIFT_CLOSE",
+        detail: `Tunai dihitung ${formatRupiah(counted)} · selisih ${formatRupiah(variance)}`,
+        refType: "SHIFT",
+      });
       onDone();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Gagal menutup shift");

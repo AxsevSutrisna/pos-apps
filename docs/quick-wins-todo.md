@@ -90,26 +90,26 @@ Gunakan checklist ini untuk mengeksekusi peningkatan **QW-1 s.d. QW-7** secara b
 ## Batch 3 — Multi-Gudang di POS/Pembelian & Input Batch saat Penerimaan
 
 ### QW-7: Pemilihan Gudang Aktif & Input Batch Kedaluwarsa
-- [ ] **Perbarui kontrak `src/data/repo.ts`**:
-  - [ ] Tambah `warehouseId?: string` pada `listCatalog(warehouseId?)`, `findVariantByCode(code, warehouseId?)`, `CreateSaleInput`, dan `CreatePurchaseInput`.
-  - [ ] Tambah `batchNo?: string | null` dan `expiryDate?: string | null` pada `PurchaseLineInput`.
-- [ ] **Implementasi Multi-Gudang di Data Layer**:
-  - [ ] `src/data/sqlite/catalog.ts` & `src/data/mock/catalog.ts`: filter stok per `warehouseId` bila parameter diisi.
-  - [ ] `src/data/sqlite/sales.ts` & `src/data/mock/sales.ts`: validasi stok & catat `StockMovement` memakai `input.warehouseId ?? DEFAULT_WAREHOUSE_ID`.
-  - [ ] `src/data/sqlite/purchasing.ts` & `src/data/mock/purchasing.ts`: catat `Purchase` & `StockMovement` memakai `input.warehouseId ?? DEFAULT_WAREHOUSE_ID`.
-- [ ] **Update Command Rust Atomik (`src-tauri/src/purchase.rs`)**:
-  - [ ] Tambah struct `StockBatchIn` dan `#[serde(default)] batches: Vec<StockBatchIn>` pada `CreatePurchasePayload`.
-  - [ ] Sisipkan baris ke tabel `StockBatch` di dalam transaksi `create_purchase_tx`.
-  - [ ] Siapkan payload `batches` di `src/data/sqlite/purchasing.ts` (dan simpan ke store mock di `src/data/mock/purchasing.ts`) untuk baris yang mengisi `batchNo` atau `expiryDate`.
-- [ ] **UI POS & Pembelian**:
-  - [ ] `src/features/pos/KasirPage.tsx`: tampilkan pemilih gudang aktif (bila `warehouses.length > 1`, simpan pilihan per perangkat di `localStorage` key `pos.warehouseId`), muat ulang katalog & kirim `warehouseId` ke `createSale`.
-  - [ ] `src/features/pembelian/PembelianPage.tsx`: tampilkan pemilih **"Masuk ke Gudang"** (bila `warehouses.length > 1`) serta input opsional **No. Batch** dan **Tgl Kedaluwarsa** pada baris form Penerimaan Barang.
+- [x] **Perbarui kontrak `src/data/repo.ts`**:
+  - [x] Tambah `warehouseId?: string` pada `listCatalog(warehouseId?)`, `findVariantByCode(code, warehouseId?)`, `CreateSaleInput`, dan `CreatePurchaseInput`.
+  - [x] Tambah `batchNo?: string | null` dan `expiryDate?: string | null` pada `PurchaseLineInput`.
+- [x] **Implementasi Multi-Gudang di Data Layer**:
+  - [x] `src/data/sqlite/catalog.ts` & `src/data/mock/catalog.ts`: filter stok per `warehouseId` bila parameter diisi.
+  - [x] `src/data/sqlite/sales.ts` & `src/data/mock/sales.ts`: validasi stok & catat `StockMovement` memakai `input.warehouseId ?? DEFAULT_WAREHOUSE_ID`.
+  - [x] `src/data/sqlite/purchasing.ts` & `src/data/mock/purchasing.ts`: catat `Purchase` & `StockMovement` memakai `input.warehouseId ?? DEFAULT_WAREHOUSE_ID`.
+- [x] **Update Command Rust Atomik (`src-tauri/src/purchase.rs`)**:
+  - [x] Tambah struct `StockBatchIn` dan `#[serde(default)] batches: Vec<StockBatchIn>` pada `CreatePurchasePayload`.
+  - [x] Sisipkan baris ke tabel `StockBatch` di dalam transaksi `create_purchase_tx`.
+  - [x] Siapkan payload `batches` di `src/data/sqlite/purchasing.ts` (dan simpan ke store mock di `src/data/mock/purchasing.ts`) untuk baris yang mengisi `batchNo` atau `expiryDate`.
+- [x] **UI POS & Pembelian**:
+  - [x] `src/features/pos/KasirPage.tsx`: tampilkan pemilih gudang aktif (bila `warehouses.length > 1`, simpan pilihan per perangkat di `localStorage` key `pos.warehouseId`), muat ulang katalog & kirim `warehouseId` ke `createSale`.
+  - [x] `src/features/pembelian/PembelianPage.tsx`: tampilkan pemilih **"Masuk ke Gudang"** (bila `warehouses.length > 1`) serta input opsional **No. Batch** dan **Tgl Kedaluwarsa** pada baris form Penerimaan Barang.
 
 ### Verifikasi Batch 3 & Final
-- [ ] Tambah contract test di `src/data/mock-repo.contract.test.ts` untuk penjualan/pembelian pada gudang non-default + pembuatan `StockBatch` otomatis saat penerimaan pembelian.
-- [ ] Jalankan `npm run build` (`tsc --noEmit && vite build`) — lulus tanpa error.
-- [ ] Jalankan Vitest — semua lulus.
-- [ ] Jalankan `cargo check` di `src-tauri/` — kompilasi Rust bersih tanpa error.
+- [x] Tambah contract test di `src/data/mock-repo.contract.test.ts` untuk penjualan/pembelian pada gudang non-default + pembuatan `StockBatch` otomatis saat penerimaan pembelian.
+- [x] Jalankan `npm run build` (`tsc --noEmit && vite build`) — lulus tanpa error.
+- [x] Jalankan Vitest — semua lulus (64 test).
+- [x] Jalankan `cargo check` di `src-tauri/` — kompilasi Rust bersih tanpa error.
 - [ ] Uji manual di `npm run tauri:dev`:
   - [ ] Transaksi POS dengan diskon nota + pajak + wajib shift + shortcut keyboard.
   - [ ] Cetak ulang struk di Riwayat & cetak Laporan Z di Shift.

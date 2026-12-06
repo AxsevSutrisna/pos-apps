@@ -4,20 +4,26 @@
 // Data TIDAK persisten (hilang saat refresh) — hanya untuk mencoba UI.
 
 import { calcTotals, changeFor, lineTotal, type CartLine } from "@/domain/cart";
+import type { Promo } from "@/domain/promo";
 import { invoiceNumber } from "@/domain/format";
 import { buildSalesReport } from "@/domain/report";
 import { DEFAULT_ROLES, PERMISSIONS } from "@/domain/rbac";
 import { DEMO_USERS, SEED_CATALOG, SEED_STORE } from "@/domain/seed-data";
 import type {
+  AuditLogRow,
   Barcode,
   Category,
   Customer,
   CustomerGroup,
   CustomerRow,
+  DeadStockRow,
   ExpenseRow,
   HeldSaleRow,
   PayMethod,
   Payment,
+  PayablePaymentRow,
+  PayableRow,
+  PayableStatus,
   ReceivablePaymentRow,
   ReceivableRow,
   ReceivableStatus,
@@ -48,9 +54,13 @@ import {
   mergeTaxPrefs,
 } from "@/domain/types";
 import type {
+  AuditEntryInput,
   NewCustomerInput,
   NewExpenseInput,
+  NewPromoInput,
   PayReceivableInput,
+  PaySupplierInput,
+  UpdatePromoInput,
   UpdateCustomerInput,
   NewUserInput,
   Repo,
@@ -261,6 +271,26 @@ interface MockReceivablePayment {
   userId: string | null;
   note: string | null;
 }
+interface MockPayable {
+  id: string;
+  supplierId: string | null;
+  purchaseId: string | null;
+  amount: number;
+  paidAmount: number;
+  status: PayableStatus;
+  dueDate: string | null;
+  createdAt: string;
+  note: string | null;
+}
+interface MockPayablePayment {
+  id: string;
+  payableId: string;
+  at: string;
+  amount: number;
+  method: PayMethod;
+  userId: string | null;
+  note: string | null;
+}
 interface MockExpense {
   id: string;
   at: string;
@@ -268,6 +298,17 @@ interface MockExpense {
   amount: number;
   note: string | null;
   userId: string | null;
+}
+interface MockAuditLog {
+  id: string;
+  at: string;
+  userId: string | null;
+  userName: string | null;
+  action: string;
+  detail: string | null;
+  refType: string | null;
+  refId: string | null;
+  approvedBy: string | null;
 }
 
 /** Sesi kas mock (nama pembuka/penutup diselesaikan saat baca). */
@@ -310,7 +351,11 @@ export interface Store {
   customers: MockCustomer[];
   receivables: MockReceivable[];
   receivablePayments: MockReceivablePayment[];
+  payables: MockPayable[];
+  payablePayments: MockPayablePayment[];
   expenses: MockExpense[];
+  auditLogs: MockAuditLog[];
+  promos: Promo[];
   suppliers: Supplier[];
   purchases: MockPurchase[];
   purchaseItems: MockPurchaseItem[];
@@ -500,7 +545,11 @@ function seed(): Store {
     customers: [],
     receivables: [],
     receivablePayments: [],
+    payables: [],
+    payablePayments: [],
     expenses: [],
+    auditLogs: [],
+    promos: [],
     suppliers: [],
     purchases: [],
     purchaseItems: [],
@@ -636,13 +685,16 @@ export function createMockRepo(): Repo {
     }
   };
 
-  const variantStockOf = (variantId: string) =>
+  // Stok varian; bila warehouseId diisi hanya hitung gudang itu, kalau tidak global.
+  const variantStockOf = (variantId: string, warehouseId?: string) =>
     db.movements
-      .filter((m) => m.variantId === variantId)
+      .filter(
+        (m) => m.variantId === variantId && (warehouseId === undefined || m.warehouseId === warehouseId),
+      )
       .reduce((sum, m) => sum + m.qty, 0);
 
-  // Varian → baris terhitung (nama produk, kategori, barcode, stok).
-  const variantRow = (v: ProductVariant): VariantRow => {
+  // Varian → baris terhitung (nama produk, kategori, barcode, stok di gudang terpilih).
+  const variantRow = (v: ProductVariant, warehouseId?: string): VariantRow => {
     const p = db.products.find((x) => x.id === v.productId);
     const cat = p ? db.categories.find((c) => c.id === p.categoryId) : undefined;
     const bc = db.barcodes.find((b) => b.variantId === v.id);
@@ -660,7 +712,7 @@ export function createMockRepo(): Repo {
       taxRate: v.taxRate,
       isActive: v.isActive,
       minStock: v.minStock,
-      stock: variantStockOf(v.id),
+      stock: variantStockOf(v.id, warehouseId),
       prices: db.variantPrices
         .filter((p) => p.variantId === v.id)
         .map((p) => ({ groupId: p.groupId, unitName: p.unitName, minQty: p.minQty, price: p.price })),
@@ -818,6 +870,224 @@ export function createMockRepo(): Repo {
             userId: input.userId ?? null,
           });
       }
+    },
+
+    // ---- Hutang supplier (accounts payable) ----
+    async listPayables(opts): Promise<PayableRow[]> {
+      const supName = (id: string | null) =>
+        id ? db.suppliers.find((s) => s.id === id)?.name ?? null : null;
+      const purNumber = (id: string | null) =>
+        id ? db.purchases.find((p) => p.id === id)?.number ?? null : null;
+      return db.payables
+        .filter(
+          (pb) =>
+            (!opts?.supplierId || pb.supplierId === opts.supplierId) &&
+            (!opts?.status || pb.status === opts.status),
+        )
+        .slice()
+        .sort((a, b) => {
+          // Jatuh tempo terdekat dulu (OPEN di atas), null di akhir.
+          if (a.status !== b.status) return a.status === "PAID" ? 1 : -1;
+          if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+          if (a.dueDate) return -1;
+          if (b.dueDate) return 1;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        })
+        .map((pb) => ({
+          id: pb.id,
+          supplierId: pb.supplierId,
+          supplierName: supName(pb.supplierId),
+          purchaseId: pb.purchaseId,
+          purchaseNumber: purNumber(pb.purchaseId),
+          amount: pb.amount,
+          paidAmount: pb.paidAmount,
+          remaining: pb.amount - pb.paidAmount,
+          status: pb.status,
+          dueDate: pb.dueDate,
+          createdAt: pb.createdAt,
+          note: pb.note,
+        }));
+    },
+
+    async listPayablePayments(payableId: string): Promise<PayablePaymentRow[]> {
+      const nameOf = (id: string | null) => db.users.find((u) => u.id === id)?.name ?? null;
+      return db.payablePayments
+        .filter((p) => p.payableId === payableId)
+        .slice()
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .map((p) => ({
+          id: p.id,
+          at: p.at,
+          amount: p.amount,
+          method: p.method,
+          userName: nameOf(p.userId),
+          note: p.note,
+        }));
+    },
+
+    async paySupplier(input: PaySupplierInput): Promise<void> {
+      const pb = db.payables.find((x) => x.id === input.payableId);
+      if (!pb) throw new Error("Hutang tidak ditemukan");
+      if (pb.status === "PAID") throw new Error("Hutang sudah lunas");
+      const amt = Math.round(input.amount || 0);
+      const remaining = pb.amount - pb.paidAmount;
+      if (amt <= 0) throw new Error("Nominal harus lebih dari nol");
+      if (amt > remaining) throw new Error(`Nominal melebihi sisa hutang (${remaining})`);
+      db.payablePayments.push({
+        id: uid(),
+        payableId: pb.id,
+        at: new Date().toISOString(),
+        amount: amt,
+        method: input.method,
+        userId: input.userId ?? null,
+        note: input.note ?? null,
+      });
+      pb.paidAmount += amt;
+      if (pb.paidAmount >= pb.amount) pb.status = "PAID";
+    },
+
+    // ---- Jejak audit & persetujuan manajer ----
+    async logAudit(entry: AuditEntryInput): Promise<void> {
+      db.auditLogs.push({
+        id: uid(),
+        at: new Date().toISOString(),
+        userId: entry.userId ?? null,
+        userName: entry.userName ?? null,
+        action: entry.action,
+        detail: entry.detail ?? null,
+        refType: entry.refType ?? null,
+        refId: entry.refId ?? null,
+        approvedBy: entry.approvedBy ?? null,
+      });
+    },
+
+    async listAuditLogs(opts): Promise<AuditLogRow[]> {
+      const from = opts?.fromISO ? new Date(opts.fromISO).getTime() : -Infinity;
+      const to = opts?.toISO ? new Date(opts.toISO).getTime() : Infinity;
+      return db.auditLogs
+        .filter((a) => {
+          const t = new Date(a.at).getTime();
+          return (!opts?.action || a.action === opts.action) && t >= from && t <= to;
+        })
+        .slice()
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+        .slice(0, Math.max(1, Math.round(opts?.limit ?? 200)))
+        .map((a) => ({ ...a }));
+    },
+
+    async verifyManagerPin(pin: string): Promise<{ id: string; name: string } | null> {
+      for (const u of db.users) {
+        if (!u.isActive || u.pin !== pin) continue;
+        const role = db.roles.find((r) => r.id === u.roleId);
+        const isManager = !!role?.isSuperadmin || (role?.permissions ?? []).includes("pengaturan.manage");
+        if (isManager) return { id: u.id, name: u.name };
+      }
+      return null;
+    },
+
+    // ---- Promo (diskon otomatis & voucher) ----
+    async listPromos(opts): Promise<Promo[]> {
+      return db.promos
+        .filter((p) => !opts?.activeOnly || p.isActive)
+        .slice()
+        .sort(
+          (a, b) =>
+            b.priority - a.priority ||
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        )
+        .map((p) => ({ ...p, daysOfWeek: [...p.daysOfWeek] }));
+    },
+
+    async createPromo(input: NewPromoInput): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("Nama promo wajib diisi");
+      if (!(input.value > 0)) throw new Error("Nilai promo harus lebih dari nol");
+      const id = uid();
+      db.promos.push({
+        id,
+        name,
+        kind: input.kind,
+        value: Math.round(input.value),
+        minSpend: Math.max(0, Math.round(input.minSpend ?? 0)),
+        maxDiscount: Math.max(0, Math.round(input.maxDiscount ?? 0)),
+        code: input.code?.trim() || null,
+        startDate: input.startDate || null,
+        endDate: input.endDate || null,
+        daysOfWeek: [...(input.daysOfWeek ?? [])],
+        startTime: input.startTime || null,
+        endTime: input.endTime || null,
+        priority: Math.round(input.priority ?? 0),
+        isActive: input.isActive !== false,
+        createdAt: new Date().toISOString(),
+      });
+      return id;
+    },
+
+    async updatePromo(input: UpdatePromoInput): Promise<void> {
+      const p = db.promos.find((x) => x.id === input.id);
+      if (!p) throw new Error("Promo tidak ditemukan");
+      if (input.name !== undefined) p.name = input.name.trim();
+      if (input.kind !== undefined) p.kind = input.kind;
+      if (input.value !== undefined) p.value = Math.round(input.value);
+      if (input.minSpend !== undefined) p.minSpend = Math.max(0, Math.round(input.minSpend));
+      if (input.maxDiscount !== undefined) p.maxDiscount = Math.max(0, Math.round(input.maxDiscount));
+      if (input.code !== undefined) p.code = input.code?.trim() || null;
+      if (input.startDate !== undefined) p.startDate = input.startDate || null;
+      if (input.endDate !== undefined) p.endDate = input.endDate || null;
+      if (input.daysOfWeek !== undefined) p.daysOfWeek = [...input.daysOfWeek];
+      if (input.startTime !== undefined) p.startTime = input.startTime || null;
+      if (input.endTime !== undefined) p.endTime = input.endTime || null;
+      if (input.priority !== undefined) p.priority = Math.round(input.priority);
+      if (input.isActive !== undefined) p.isActive = input.isActive;
+    },
+
+    async deletePromo(id: string): Promise<void> {
+      db.promos = db.promos.filter((p) => p.id !== id);
+    },
+
+    // ---- Stok mati (slow-moving) ----
+    async listDeadStock(opts): Promise<DeadStockRow[]> {
+      const days = Math.max(1, Math.round(opts?.days ?? 60));
+      const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+      const now = Date.now();
+      // Penjualan terakhir per varian (status COMPLETED/RETURNED).
+      const lastSold = new Map<string, string>();
+      for (const si of db.saleItems) {
+        const s = db.sales.find((x) => x.id === si.saleId);
+        if (!s || (s.status !== "COMPLETED" && s.status !== "RETURNED")) continue;
+        const prev = lastSold.get(si.variantId);
+        if (!prev || s.at > prev) lastSold.set(si.variantId, s.at);
+      }
+      const out: DeadStockRow[] = [];
+      for (const v of db.variants) {
+        if (!v.isActive) continue;
+        const p = db.products.find((x) => x.id === v.productId);
+        if (!p || !p.isActive) continue;
+        const stock = variantStockOf(v.id);
+        if (stock <= 0) continue;
+        const lastSoldAt = lastSold.get(v.id) ?? null;
+        if (lastSoldAt != null && lastSoldAt >= cutoff) continue;
+        out.push({
+          variantId: v.id,
+          productName: p.name,
+          variantName: v.name && v.name !== "Default" ? v.name : null,
+          sku: v.sku,
+          categoryName: db.categories.find((c) => c.id === p.categoryId)?.name ?? null,
+          unit: p.unit,
+          stock,
+          costPrice: v.costPrice,
+          stockValue: stock * v.costPrice,
+          lastSoldAt,
+          daysSinceSold: lastSoldAt
+            ? Math.floor((now - new Date(lastSoldAt).getTime()) / 86_400_000)
+            : null,
+        });
+      }
+      return out.sort(
+        (a, b) =>
+          (b.daysSinceSold ?? Infinity) - (a.daysSinceSold ?? Infinity) ||
+          b.stockValue - a.stockValue,
+      );
     },
 
     // ---- Pengeluaran operasional ----

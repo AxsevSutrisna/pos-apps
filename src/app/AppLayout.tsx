@@ -37,6 +37,7 @@ const NAV: NavNode[] = [
       { to: "/produk", label: "Produk & Stok", Icon: BoxIcon, permission: "produk.view" },
       { to: "/stok", label: "Stok & Mutasi", Icon: LayersIcon, permission: "produk.view" },
       { to: "/reorder", label: "Perlu Dipesan", Icon: AlertIcon, permission: "produk.view" },
+      { to: "/stok-mati", label: "Stok Mati", Icon: TrendingDownIcon, permission: "produk.view" },
       { to: "/opname", label: "Stok Opname", Icon: ClipboardIcon, permission: "produk.manage" },
       { to: "/transfer", label: "Transfer Gudang", Icon: SwapIcon, permission: "produk.manage" },
       { to: "/susut", label: "Penyesuaian & Susut", Icon: TrendingDownIcon, permission: "produk.manage" },
@@ -51,6 +52,8 @@ const NAV: NavNode[] = [
     Icon: WalletIcon,
     children: [
       { to: "/pelanggan", label: "Pelanggan", Icon: UserIcon, permission: "pos.use" },
+      { to: "/hutang", label: "Hutang Supplier", Icon: TruckIcon, permission: "pembelian.manage" },
+      { to: "/promo", label: "Promo & Voucher", Icon: TagIcon, permission: "pengaturan.manage" },
       { to: "/pengeluaran", label: "Pengeluaran", Icon: WalletIcon, permission: "laporan.view" },
     ],
   },
@@ -65,6 +68,7 @@ const NAV: NavNode[] = [
       { to: "/struk", label: "Desain Struk", Icon: ReceiptIcon, permission: "pengaturan.manage" },
       { to: "/pengguna", label: "Pengguna", Icon: UsersIcon, permission: "users.manage" },
       { to: "/peran", label: "Peran & Hak Akses", Icon: ShieldIcon, permission: "roles.manage" },
+      { to: "/audit", label: "Jejak Audit", Icon: HistoryIcon, permission: "users.manage" },
     ],
   },
 ];
@@ -588,6 +592,14 @@ function ReceiptIcon({ className }: { className?: string }) {
     <IconBase className={className}>
       <path d="M4 3v18l2.5-1.5L9 21l2.5-1.5L14 21l2.5-1.5L19 21V3l-2.5 1.5L14 3l-2.5 1.5L9 3 6.5 4.5 4 3Z" />
       <path d="M8 8h8M8 12h8M8 16h5" />
+    </IconBase>
+  );
+}
+function TagIcon({ className }: { className?: string }) {
+  return (
+    <IconBase className={className}>
+      <path d="M20.6 13.4 12 22l-9-9V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" />
+      <circle cx="7.5" cy="7.5" r="1.5" />
     </IconBase>
   );
 }
